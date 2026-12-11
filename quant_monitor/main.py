@@ -1,98 +1,88 @@
-"""Command-line entry point."""
+"""命令行入口。
+
+    python -m quant_monitor                 启动服务并打开浏览器
+    python -m quant_monitor --provider mock 用离线模拟数据启动
+    python -m quant_monitor sync            只执行一次采集（不启动服务）
+"""
 
 from __future__ import annotations
 
 import argparse
-import copy
 import logging
 import os
+import sys
 import webbrowser
-from pathlib import Path
+from dataclasses import replace
 from threading import Timer
 
-import uvicorn
-from uvicorn.logging import AccessFormatter
+from quant_monitor.config import ENV_PREFIX, PROVIDERS, Settings, load_settings
 
-from quant_monitor.config import load_settings
-
-
-class SafeAccessFormatter(AccessFormatter):
-    """Render access logs without query strings or credential-bearing values."""
-
-    def formatMessage(self, record):  # noqa: N802 - logging API name
-        # Uvicorn stores ``(client, method, full_path, version, status)`` in
-        # the record args.  ``full_path`` may include provider tokens when a
-        # third-party adapter uses a query parameter, so retain only the path
-        # before delegating to the stock formatter.  This also keeps the
-        # existing timestamp/status formatting and does not mutate the record
-        # shared with other handlers.
-        record_copy = copy.copy(record)
-        args = record_copy.args
-        if isinstance(args, tuple) and len(args) == 5:
-            client_addr, method, full_path, http_version, status_code = args
-            safe_path = str(full_path).split("?", 1)[0]
-            record_copy.args = (
-                client_addr,
-                method,
-                safe_path,
-                http_version,
-                status_code,
-            )
-        return super().formatMessage(record_copy)
+STATUS_MARK = {"ok": "✓", "skipped": "-", "failed": "✗", "pending": "·", "running": "…"}
 
 
-def _build_uvicorn_log_config():
-    """Return an isolated Uvicorn logging config with timestamps everywhere."""
+def _settings(args: argparse.Namespace) -> Settings:
+    if args.provider:
+        os.environ[ENV_PREFIX + "DATA_PROVIDER"] = args.provider
+    settings = load_settings(args.config)
+    overrides = {}
+    if args.host:
+        overrides["host"] = args.host
+    if args.port:
+        overrides["port"] = args.port
+    return replace(settings, **overrides) if overrides else settings
 
-    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
-    config["formatters"]["default"]["fmt"] = (
-        "%(asctime)s %(levelprefix)s %(name)s: %(message)s"
-    )
-    config["formatters"]["access"]["fmt"] = (
-        '%(asctime)s %(levelprefix)s %(name)s: %(client_addr)s - '
-        '"%(request_line)s" %(status_code)s'
-    )
-    config["formatters"]["access"]["()"] = "quant_monitor.main.SafeAccessFormatter"
-    config["formatters"]["access"].pop("class", None)
-    return config
+
+def _serve(args: argparse.Namespace, settings: Settings) -> None:
+    import uvicorn
+
+    from quant_monitor.api.app import create_app
+
+    if settings.host not in ("127.0.0.1", "localhost", "::1"):
+        logging.getLogger(__name__).warning(
+            "正在监听 %s：服务没有鉴权，请确认已在外层配置认证、TLS 和访问控制", settings.host)
+    if not args.no_browser:
+        url = "http://{}:{}".format("127.0.0.1" if settings.host == "0.0.0.0" else settings.host, settings.port)
+        Timer(1.2, lambda: webbrowser.open(url)).start()
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port,
+                log_level=settings.log_level.lower(), access_log=False)
+
+
+def _sync_once(args: argparse.Namespace, settings: Settings) -> int:
+    from quant_monitor.container import Container
+
+    container = Container(settings)
+    try:
+        state = container.sync.run(force=args.force)
+    finally:
+        container.close()
+    print("交易日 {}  结果 {}".format(state["trade_day"], state["status"]))
+    for step in state["steps"]:
+        print("  {} {:<8} {:>6}s  {}".format(
+            STATUS_MARK.get(step["status"], "?"), step["name"], step["seconds"] or 0, step["detail"]))
+    return 0 if state["status"] in ("ok", "partial") else 1
 
 
 def cli() -> None:
-    parser = argparse.ArgumentParser(description="启动本地 A 股量化数据监控台")
+    parser = argparse.ArgumentParser(prog="quant_monitor", description="A 股复盘台：每日复盘、消息收集与次日展望")
+    parser.add_argument("command", nargs="?", default="serve", choices=["serve", "sync"],
+                        help="serve：启动服务（默认）；sync：只执行一次采集")
     parser.add_argument("--config", help="JSON 配置文件路径")
-    parser.add_argument("--host", help="监听地址；默认仅本机 127.0.0.1")
+    parser.add_argument("--provider", choices=PROVIDERS, help="数据源（覆盖配置）")
+    parser.add_argument("--host", help="监听地址，默认仅本机 127.0.0.1")
     parser.add_argument("--port", type=int, help="监听端口")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
-    parser.add_argument("--reload", action="store_true", help="开发模式自动重载")
+    parser.add_argument("--force", action="store_true", help="sync：即使已采集也重新采集")
     args = parser.parse_args()
 
-    settings = load_settings(args.config)
-    host = args.host or settings.host
-    port = args.port or settings.port
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    if not args.no_browser:
-        Timer(1.25, lambda: webbrowser.open("http://{}:{}".format(host, port))).start()
-    if args.reload:
-        # The reload worker imports the application in a child process, so pass
-        # the selected configuration through its environment.
-        if args.config:
-            os.environ["QUANT_MONITOR_CONFIG_PATH"] = str(Path(args.config).resolve())
-        application = "quant_monitor.app:app"
-    else:
-        from quant_monitor.app import create_app
-
-        application = create_app(settings)
-    uvicorn.run(
-        application,
-        host=host,
-        port=port,
-        reload=args.reload,
-        log_level=settings.log_level.lower(),
-        log_config=_build_uvicorn_log_config(),
-    )
+    for stream in (sys.stdout, sys.stderr):  # Windows 控制台默认编码可能不是 UTF-8
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    settings = _settings(args)
+    logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.command == "sync":
+        raise SystemExit(_sync_once(args, settings))
+    _serve(args, settings)
 
 
 if __name__ == "__main__":

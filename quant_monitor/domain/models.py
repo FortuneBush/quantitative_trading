@@ -1,307 +1,160 @@
-"""Domain models shared by data sources, storage, strategies and services.
+"""不可变领域模型。
 
-The core deliberately uses dataclasses and standard-library types only.  Money is
-represented by :class:`~decimal.Decimal`; timestamps must be timezone-aware and
-are normalized to the China A-share market timezone.
+约定：
+- 证券代码使用 ``600519.SH`` 规范形式；
+- 日线以交易日 ``date`` 为键，新闻等时点数据使用带时区的上海时间；
+- 缺失数据用 ``None`` 表示，**不要用 0 掩盖停牌或缺数**；
+- 成交量单位为股，成交额单位为元，涨跌幅/换手率单位为百分数（1.23 表示 1.23%）。
 """
 
 from __future__ import annotations
 
-import re
+import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone, tzinfo
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime
 from enum import Enum
-from typing import Any, Dict, Mapping, Optional
+from typing import Optional, Tuple
 
-try:  # Windows installations do not always ship the IANA timezone database.
-    from zoneinfo import ZoneInfo
-
-    SHANGHAI_TZ: tzinfo = ZoneInfo("Asia/Shanghai")
-except Exception:  # pragma: no cover - platform-dependent fallback
-    SHANGHAI_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
+from quant_monitor.domain.symbols import ensure_market_time, normalize_symbol
 
 
-_SYMBOL_RE = re.compile(r"^(?P<code>\d{6})\.(?P<exchange>SH|SZ|BJ)$")
+def _positive(value: float, name: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError("{} must be a positive finite number".format(name))
+    return number
 
 
-class Exchange(str, Enum):
-    SH = "SH"
-    SZ = "SZ"
-    BJ = "BJ"
+def _optional(value: Optional[float], name: str, *, non_negative: bool = False) -> Optional[float]:
+    if value is None:
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    if non_negative and number < 0:
+        raise ValueError("{} cannot be negative".format(name))
+    return number
 
 
-class SecurityType(str, Enum):
-    STOCK = "stock"
-    ETF = "etf"
-    INDEX = "index"
-    BOND = "bond"
-    FUND = "fund"
-    OTHER = "other"
+class LimitKind(str, Enum):
+    UP = "up"  # 涨停
+    DOWN = "down"  # 跌停
+    BROKEN = "broken"  # 炸板（曾涨停后打开）
 
 
-class AlertLevel(str, Enum):
-    INFO = "info"
-    WARNING = "warning"
-    CRITICAL = "critical"
-
-
-class SignalAction(str, Enum):
-    BUY = "buy"
-    SELL = "sell"
-    HOLD = "hold"
-
-
-def normalize_symbol(symbol: str) -> str:
-    """Return an upper-case ``600519.SH`` style symbol or raise ``ValueError``."""
-
-    normalized = str(symbol).strip().upper()
-    if not _SYMBOL_RE.fullmatch(normalized):
-        raise ValueError("symbol must use the six-digit CODE.EXCHANGE form, e.g. 600519.SH")
-    return normalized
-
-
-def ensure_market_time(value: datetime) -> datetime:
-    """Validate an aware datetime and normalize it to Asia/Shanghai."""
-
-    if not isinstance(value, datetime):
-        raise TypeError("timestamp must be a datetime")
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("timestamp must be timezone-aware")
-    return value.astimezone(SHANGHAI_TZ)
-
-
-def parse_market_time(value: str) -> datetime:
-    """Parse an ISO-8601 timestamp and normalize it to Asia/Shanghai."""
-
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    return ensure_market_time(datetime.fromisoformat(text))
-
-
-def now_market_time() -> datetime:
-    return datetime.now(tz=SHANGHAI_TZ)
-
-
-def _decimal(value: Any, field_name: str, *, non_negative: bool = True) -> Decimal:
-    try:
-        result = value if isinstance(value, Decimal) else Decimal(str(value))
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValueError("{} must be a valid decimal".format(field_name)) from exc
-    if not result.is_finite():
-        raise ValueError("{} must be finite".format(field_name))
-    if non_negative and result < 0:
-        raise ValueError("{} cannot be negative".format(field_name))
-    return result
-
-
-def _metadata(value: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    return dict(value or {})
+class SectorKind(str, Enum):
+    INDUSTRY = "industry"
+    CONCEPT = "concept"
 
 
 @dataclass(frozen=True)
-class Instrument:
+class DailyBar:
+    """一只股票或指数在一个交易日的行情。"""
+
+    symbol: str
+    day: date
+    close: float
+    open: Optional[float] = None
+    high: Optional[float] = None
+    low: Optional[float] = None
+    pre_close: Optional[float] = None
+    volume: Optional[float] = None
+    amount: Optional[float] = None
+    pct_change: Optional[float] = None
+    turnover_rate: Optional[float] = None
+    name: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
+        object.__setattr__(self, "close", _positive(self.close, "close"))
+        for key in ("open", "high", "low", "pre_close"):
+            value = _optional(getattr(self, key), key)
+            # 数据源偶尔用 0 表示“没有”，统一成 None。
+            object.__setattr__(self, key, value if value and value > 0 else None)
+        for key in ("volume", "amount", "turnover_rate"):
+            object.__setattr__(self, key, _optional(getattr(self, key), key, non_negative=True))
+        pct = _optional(self.pct_change, "pct_change")
+        if pct is None and self.pre_close:
+            pct = (self.close / self.pre_close - 1.0) * 100.0
+        object.__setattr__(self, "pct_change", pct)
+
+
+@dataclass(frozen=True)
+class MarketSnapshot:
+    """收盘后一次全市场快照。"""
+
+    day: date
+    bars: Tuple[DailyBar, ...]
+    source: str
+    suspended: int = 0
+
+
+@dataclass(frozen=True)
+class LimitStock:
+    """涨停 / 跌停 / 炸板池中的一只股票。"""
+
+    day: date
+    kind: LimitKind
     symbol: str
     name: str
-    exchange: Exchange
-    security_type: SecurityType = SecurityType.STOCK
-    listed_at: Optional[date] = None
-    lot_size: int = 100
-    price_tick: Decimal = Decimal("0.01")
-    active: bool = True
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        symbol = normalize_symbol(self.symbol)
-        exchange = self.exchange if isinstance(self.exchange, Exchange) else Exchange(self.exchange)
-        security_type = (
-            self.security_type
-            if isinstance(self.security_type, SecurityType)
-            else SecurityType(self.security_type)
-        )
-        if symbol.rsplit(".", 1)[1] != exchange.value:
-            raise ValueError("instrument exchange does not match symbol suffix")
-        if not str(self.name).strip():
-            raise ValueError("instrument name cannot be empty")
-        if int(self.lot_size) <= 0:
-            raise ValueError("lot_size must be positive")
-        price_tick = _decimal(self.price_tick, "price_tick")
-        if price_tick == 0:
-            raise ValueError("price_tick must be positive")
-        object.__setattr__(self, "symbol", symbol)
-        object.__setattr__(self, "name", str(self.name).strip())
-        object.__setattr__(self, "exchange", exchange)
-        object.__setattr__(self, "security_type", security_type)
-        object.__setattr__(self, "lot_size", int(self.lot_size))
-        object.__setattr__(self, "price_tick", price_tick)
-        object.__setattr__(self, "metadata", _metadata(self.metadata))
-
-
-@dataclass(frozen=True)
-class Quote:
-    symbol: str
-    timestamp: datetime
-    last: Decimal
-    open: Optional[Decimal] = None
-    high: Optional[Decimal] = None
-    low: Optional[Decimal] = None
-    previous_close: Optional[Decimal] = None
-    bid: Optional[Decimal] = None
-    ask: Optional[Decimal] = None
-    bid_size: int = 0
-    ask_size: int = 0
-    volume: int = 0
-    turnover: Decimal = Decimal("0")
-    source: str = "unknown"
+    pct_change: Optional[float] = None
+    price: Optional[float] = None
+    amount: Optional[float] = None
+    boards: int = 1  # 连板数（跌停池为连续跌停天数）
+    first_time: Optional[str] = None  # 首次封板 HH:MM:SS
+    last_time: Optional[str] = None
+    open_count: Optional[int] = None  # 炸板 / 开板次数
+    seal_amount: Optional[float] = None  # 封单资金
+    industry: Optional[str] = None
+    turnover_rate: Optional[float] = None
+    float_cap: Optional[float] = None
+    stat: Optional[str] = None  # 如 "5/3" 表示 5 天 3 板
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        object.__setattr__(self, "timestamp", ensure_market_time(self.timestamp))
-        for name in ("last", "open", "high", "low", "previous_close", "bid", "ask"):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, _decimal(value, name))
-        for name in ("bid_size", "ask_size", "volume"):
-            value = int(getattr(self, name))
-            if value < 0:
-                raise ValueError("{} cannot be negative".format(name))
-            object.__setattr__(self, name, value)
-        object.__setattr__(self, "turnover", _decimal(self.turnover, "turnover"))
-        if self.high is not None and self.low is not None and self.high < self.low:
-            raise ValueError("quote high cannot be below low")
-        if self.bid is not None and self.ask is not None and self.bid > self.ask:
-            # A crossed book is not a valid two-sided snapshot.  Keeping it
-            # would make spread/liquidity calculations look meaningful while
-            # actually encoding a provider or ordering error.  One-sided
-            # books remain valid because an absent side is common outside the
-            # continuous session and must not be replaced with zero.
-            raise ValueError("quote bid cannot be above ask")
-        for field_name in ("last", "open", "high", "low", "previous_close"):
-            value = getattr(self, field_name)
-            if value is not None and value < 0:
-                raise ValueError("quote {} cannot be negative".format(field_name))
-        object.__setattr__(self, "source", str(self.source))
+        object.__setattr__(self, "kind", LimitKind(self.kind))
+        object.__setattr__(self, "boards", max(1, int(self.boards or 1)))
 
 
 @dataclass(frozen=True)
-class Bar:
-    symbol: str
-    interval: str
-    timestamp: datetime
-    open: Decimal
-    high: Decimal
-    low: Decimal
-    close: Decimal
-    volume: int = 0
-    turnover: Decimal = Decimal("0")
-    source: str = "unknown"
+class SectorQuote:
+    """行业或概念板块的当日表现。"""
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        interval = str(self.interval).strip().lower()
-        if not interval:
-            raise ValueError("bar interval cannot be empty")
-        object.__setattr__(self, "interval", interval)
-        object.__setattr__(self, "timestamp", ensure_market_time(self.timestamp))
-        for name in ("open", "high", "low", "close"):
-            object.__setattr__(self, name, _decimal(getattr(self, name), name))
-        if self.high < max(self.open, self.low, self.close):
-            raise ValueError("bar high must be at least open, low and close")
-        if self.low > min(self.open, self.high, self.close):
-            raise ValueError("bar low must be at most open, high and close")
-        volume = int(self.volume)
-        if volume < 0:
-            raise ValueError("volume cannot be negative")
-        object.__setattr__(self, "volume", volume)
-        object.__setattr__(self, "turnover", _decimal(self.turnover, "turnover"))
-        object.__setattr__(self, "source", str(self.source))
-
-
-@dataclass(frozen=True)
-class Metric:
-    symbol: str
+    day: date
+    kind: SectorKind
     name: str
-    timestamp: datetime
-    value: float
-    window: Optional[int] = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    pct_change: float
+    amount: Optional[float] = None
+    net_inflow: Optional[float] = None
+    up_count: Optional[int] = None
+    down_count: Optional[int] = None
+    leader_name: Optional[str] = None
+    leader_pct: Optional[float] = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        name = str(self.name).strip()
-        if not name:
-            raise ValueError("metric name cannot be empty")
-        object.__setattr__(self, "name", name)
-        object.__setattr__(self, "timestamp", ensure_market_time(self.timestamp))
-        value = float(self.value)
-        if value != value or value in (float("inf"), float("-inf")):
-            raise ValueError("metric value must be finite")
-        object.__setattr__(self, "value", value)
-        if self.window is not None and int(self.window) <= 0:
-            raise ValueError("metric window must be positive")
-        if self.window is not None:
-            object.__setattr__(self, "window", int(self.window))
-        object.__setattr__(self, "metadata", _metadata(self.metadata))
+        object.__setattr__(self, "kind", SectorKind(self.kind))
+        object.__setattr__(self, "pct_change", float(self.pct_change))
 
 
 @dataclass(frozen=True)
-class Alert:
-    symbol: Optional[str]
-    timestamp: datetime
-    level: AlertLevel
+class NewsItem:
+    """一条原始资讯；标签、情绪等加工结果由 NewsService 生成。"""
+
+    source: str
+    published_at: datetime
     title: str
-    message: str
-    category: str = "monitor"
-    acknowledged: bool = False
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-    id: Optional[int] = None
+    content: str = ""
+    url: Optional[str] = None
+    symbols: Tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        if self.symbol is not None:
-            object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        object.__setattr__(self, "timestamp", ensure_market_time(self.timestamp))
-        level = self.level if isinstance(self.level, AlertLevel) else AlertLevel(self.level)
-        object.__setattr__(self, "level", level)
-        if not str(self.title).strip():
-            raise ValueError("alert title cannot be empty")
-        object.__setattr__(self, "title", str(self.title).strip())
-        object.__setattr__(self, "message", str(self.message))
-        object.__setattr__(self, "category", str(self.category).strip() or "monitor")
-        object.__setattr__(self, "acknowledged", bool(self.acknowledged))
-        object.__setattr__(self, "metadata", _metadata(self.metadata))
-        if self.id is not None:
-            object.__setattr__(self, "id", int(self.id))
-
-
-@dataclass(frozen=True)
-class Signal:
-    strategy: str
-    symbol: str
-    timestamp: datetime
-    action: SignalAction
-    strength: float
-    price: Optional[Decimal] = None
-    reason: str = ""
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-    id: Optional[int] = None
-
-    def __post_init__(self) -> None:
-        strategy = str(self.strategy).strip()
-        if not strategy:
-            raise ValueError("signal strategy cannot be empty")
-        object.__setattr__(self, "strategy", strategy)
-        object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        object.__setattr__(self, "timestamp", ensure_market_time(self.timestamp))
-        action = self.action if isinstance(self.action, SignalAction) else SignalAction(self.action)
-        object.__setattr__(self, "action", action)
-        strength = float(self.strength)
-        if not -1.0 <= strength <= 1.0:
-            raise ValueError("signal strength must be between -1 and 1")
-        object.__setattr__(self, "strength", strength)
-        if self.price is not None:
-            object.__setattr__(self, "price", _decimal(self.price, "price"))
-        object.__setattr__(self, "reason", str(self.reason))
-        object.__setattr__(self, "metadata", _metadata(self.metadata))
-        if self.id is not None:
-            object.__setattr__(self, "id", int(self.id))
+        object.__setattr__(self, "published_at", ensure_market_time(self.published_at))
+        title = " ".join(str(self.title or "").split())
+        content = " ".join(str(self.content or "").split())
+        if not title and not content:
+            raise ValueError("news item needs a title or content")
+        object.__setattr__(self, "title", title)
+        object.__setattr__(self, "content", content)
+        object.__setattr__(
+            self, "symbols", tuple(normalize_symbol(item) for item in self.symbols)
+        )

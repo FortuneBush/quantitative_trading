@@ -1,268 +1,145 @@
-"""Offline contract tests for the AKShare market-data adapter."""
+"""AKShare 适配器测试：注入一个假的 akshare 模块，全程不访问网络。"""
 
-from __future__ import annotations
-
-import asyncio
-from decimal import Decimal
+from datetime import date
 
 import pandas as pd
 import pytest
 
-from quant_monitor.data_sources import AkShareDataError, AkShareMarketDataProvider
-from quant_monitor.domain import parse_market_time
+from quant_monitor.config import IndexSpec
+from quant_monitor.domain import LimitKind
+from quant_monitor.providers import ProviderError
+from quant_monitor.providers.akshare_provider import AkShareProvider
+
+DAY = date(2026, 6, 11)
 
 
-def _spot_frame() -> pd.DataFrame:
-    return pd.DataFrame(
-        [
-            {
-                "代码": "600519",
-                "名称": "贵州茅台",
-                "最新价": 1499.87,
-                "今开": 1490.0,
-                "最高": 1501.23,
-                "最低": 1488.88,
-                "昨收": 1489.99,
-                "成交量": 123456,
-                "成交额": 185123456.78,
-            },
-            {
-                "代码": 600036,
-                "名称": "招商银行",
-                "最新价": 40.12,
-                "今开": 40.0,
-                "最高": 40.5,
-                "最低": 39.8,
-                "昨收": 39.95,
-                "成交量": 100,
-                "成交额": 4012.0,
-            },
-            # No usable price: the adapter must not turn this into a fake zero
-            # quote or silently reuse a stale database value.
-            {
-                "代码": "601318",
-                "名称": "中国平安",
-                "最新价": "--",
-                "今开": "--",
-                "最高": "--",
-                "最低": "--",
-                "昨收": 50.0,
-                "成交量": "--",
-                "成交额": "--",
-            },
-        ]
-    )
+class FakeAk:
+    """只实现测试用到的接口；``fail`` 里的接口名会抛异常，用来测试降级。"""
+
+    def __init__(self, fail=()):
+        self.fail = set(fail)
+        self.calls = []
+
+    def _hit(self, name):
+        self.calls.append(name)
+        if name in self.fail:
+            raise ConnectionError(name + " down")
+
+    def _spot(self, count, volume_unit):
+        rows = []
+        for i in range(count):
+            code = "{:06d}".format(600000 + i)
+            rows.append({"代码": code, "名称": "股票{}".format(i), "最新价": 10.0 + i * 0.01, "涨跌幅": 1.0,
+                         "昨收": 9.9, "今开": 9.95, "最高": 10.5 + i * 0.01, "最低": 9.9,
+                         "成交量": 1000.0 * volume_unit, "成交额": 1_000_000.0, "换手率": 1.2})
+        rows.append({"代码": "688999", "名称": "停牌股", "最新价": 0.0, "涨跌幅": 0.0, "昨收": 5.0,
+                     "今开": 0.0, "最高": 0.0, "最低": 0.0, "成交量": 0.0, "成交额": 0.0, "换手率": 0.0})
+        return pd.DataFrame(rows)
+
+    def stock_zh_a_spot(self):
+        self._hit("stock_zh_a_spot")
+        frame = self._spot(1200, 100)   # 新浪：成交量单位是股
+        frame["代码"] = "sh" + frame["代码"]
+        return frame
+
+    def stock_zh_a_spot_em(self):
+        self._hit("stock_zh_a_spot_em")
+        return self._spot(1200, 1)     # 东方财富：成交量单位是手
+
+    def stock_zh_index_spot_sina(self):
+        self._hit("stock_zh_index_spot_sina")
+        return pd.DataFrame([{"代码": "sh000001", "名称": "上证指数", "最新价": 3500.0, "涨跌幅": 0.5,
+                              "昨收": 3482.59, "今开": 3490.0, "最高": 3510.0, "最低": 3480.0,
+                              "成交量": 4.0e8, "成交额": 5.0e11}])
+
+    def stock_zh_index_spot_em(self, symbol="沪深重要指数"):
+        self._hit("stock_zh_index_spot_em")
+        return pd.DataFrame([{"代码": "000001", "名称": "上证指数", "最新价": 3501.0, "涨跌幅": 0.53,
+                              "昨收": 3482.59, "今开": 3490.0, "最高": 3510.0, "最低": 3480.0,
+                              "成交量": 4.0e8, "成交额": 5.0e11}])
+
+    def stock_zt_pool_em(self, date):
+        self._hit("stock_zt_pool_em")
+        return pd.DataFrame([{"代码": "000002", "名称": "万  科Ａ", "涨跌幅": 10.0, "最新价": 11.0, "成交额": 2.0e8,
+                              "流通市值": 1.0e10, "换手率": 3.1, "封板资金": 5.0e7, "首次封板时间": "093000",
+                              "最后封板时间": "141500", "炸板次数": 1, "涨停统计": "3/3", "连板数": 3,
+                              "所属行业": "房地产"}])
+
+    def stock_zh_a_daily(self, symbol, start_date, end_date, adjust):
+        self._hit("stock_zh_a_daily")
+        assert symbol == "sh600519" and adjust == "qfq"
+        return pd.DataFrame([
+            {"date": "2026-06-09", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 1.0e6, "amount": 1.0e8, "turnover": 0.01},
+            {"date": "2026-06-10", "open": 101.0, "high": 104.0, "low": 100.0, "close": 103.02, "volume": 1.2e6, "amount": 1.2e8, "turnover": 0.012},
+        ])
+
+    def stock_info_global_cls(self, symbol="全部"):
+        self._hit("stock_info_global_cls")
+        return pd.DataFrame([{"标题": "央行宣布降准", "内容": "【央行宣布降准】释放长期资金约1万亿元。",
+                              "发布日期": date(2026, 6, 11), "发布时间": "10:05:00"}])
 
 
-def test_akshare_quotes_are_normalized_and_cached():
-    async def exercise():
-        calls = []
-        received_at = parse_market_time("2026-08-22T10:01:02+08:00")
-
-        def fetch_spot():
-            calls.append(True)
-            return _spot_frame()
-
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=fetch_spot,
-            quote_cache_seconds=60,
-            clock=lambda: received_at,
-        )
-        first = await provider.fetch_quotes(["600519.sh", "600036.SH"])
-        second = await provider.fetch_quotes(["600036.SH"])
-        return provider, calls, first, second, received_at
-
-    provider, calls, first, second, received_at = asyncio.run(exercise())
-    try:
-        assert len(calls) == 1
-        assert [item.symbol for item in first] == ["600519.SH", "600036.SH"]
-        assert first[0].last == Decimal("1499.87")
-        assert first[0].previous_close == Decimal("1489.99")
-        assert first[0].volume == 123456
-        assert first[0].turnover == Decimal("185123456.78")
-        assert first[0].bid is None and first[0].ask is None
-        assert first[0].source == "akshare"
-        assert first[0].timestamp == received_at
-        assert second[0].symbol == "600036.SH"
-    finally:
-        asyncio.run(provider.close())
+def provider(fake):
+    return AkShareProvider(module=fake, timeout=5, snapshot_timeout=5, pause=0)
 
 
-def test_akshare_strict_mode_rejects_missing_or_unpriced_symbols():
-    async def exercise():
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=lambda: _spot_frame(),
-            quote_cache_seconds=0,
-        )
-        with pytest.raises(AkShareDataError, match="601318.SH"):
-            await provider.fetch_quotes(["600519.SH", "601318.SH"])
-        await provider.close()
-
-    asyncio.run(exercise())
+def test_snapshot_normalizes_units_and_skips_suspended():
+    snapshot = provider(FakeAk()).market_snapshot(DAY)
+    assert snapshot.source == "sina" and len(snapshot.bars) == 1200 and snapshot.suspended == 1
+    bar = snapshot.bars[0]
+    assert bar.symbol == "600000.SH" and bar.day == DAY
+    assert bar.volume == pytest.approx(100_000.0)       # 股
+    assert all(item.symbol != "688999.SH" for item in snapshot.bars)  # 停牌不生成 K 线
 
 
-def test_akshare_relaxed_quotes_skip_unpriced_rows_for_universe_batches():
-    async def exercise():
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=lambda: _spot_frame(),
-            quote_cache_seconds=60,
-        )
-        quotes = await provider.fetch_quotes_relaxed(["600519.SH", "601318.SH"])
-        await provider.close()
-        return quotes
-
-    quotes = asyncio.run(exercise())
-    assert [item.symbol for item in quotes] == ["600519.SH"]
+def test_snapshot_falls_back_and_converts_lots_to_shares():
+    fake = FakeAk(fail={"stock_zh_a_spot"})
+    source = provider(fake)
+    snapshot = source.market_snapshot(DAY)
+    assert snapshot.source == "eastmoney"
+    assert snapshot.bars[0].volume == pytest.approx(100_000.0)  # 1000 手 = 100000 股
+    fake.calls.clear()
+    source.market_snapshot(DAY)
+    assert fake.calls == ["stock_zh_a_spot_em"]  # 失败的来源进入冷却，不再每次都先撞一遍
 
 
-def test_akshare_retries_transient_snapshot_failures():
-    async def exercise():
-        attempts = []
-
-        def fetch_spot():
-            attempts.append(True)
-            if len(attempts) == 1:
-                raise ConnectionError("temporary upstream failure")
-            return _spot_frame()
-
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=fetch_spot,
-            retries=1,
-            retry_backoff_seconds=0,
-        )
-        quotes = await provider.fetch_quotes(["600519.SH"])
-        await provider.close()
-        return attempts, quotes
-
-    attempts, quotes = asyncio.run(exercise())
-    assert len(attempts) == 2
-    assert quotes[0].last == Decimal("1499.87")
+def test_all_sources_failing_raises_provider_error():
+    fake = FakeAk(fail={"stock_zh_a_spot", "stock_zh_a_spot_em"})
+    with pytest.raises(ProviderError):
+        provider(fake).market_snapshot(DAY)
 
 
-def test_akshare_uses_documented_sina_snapshot_as_fallback():
-    async def exercise():
-        def primary():
-            raise ConnectionError("Eastmoney endpoint unavailable")
-
-        fallback = pd.DataFrame(
-            [
-                {
-                    "代码": "sh600519",
-                    "名称": "贵州茅台",
-                    "最新价": 1500.0,
-                    "买入": 1499.9,
-                    "卖出": 1500.1,
-                    "昨收": 1490.0,
-                    "今开": 1495.0,
-                    "最高": 1502.0,
-                    "最低": 1493.0,
-                    "成交量": 1000,
-                    "成交额": 2000000,
-                    "时间戳": "10:01:02",
-                },
-                {"代码": "sz000001", "名称": "平安银行", "最新价": 10},
-            ]
-        )
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=primary,
-            fallback_spot_fetcher=lambda: fallback,
-            retries=0,
-            use_spot_fallback=True,
-            clock=lambda: parse_market_time("2026-08-22T10:02:00+08:00"),
-        )
-        quotes = await provider.fetch_quotes(["600519.SH"])
-        await provider.close()
-        return quotes
-
-    quotes = asyncio.run(exercise())
-    assert len(quotes) == 1
-    assert quotes[0].source == "akshare:sina"
-    assert quotes[0].bid == Decimal("1499.9")
-    assert quotes[0].ask == Decimal("1500.1")
-    assert quotes[0].timestamp.isoformat() == "2026-08-22T10:02:00+08:00"
+def test_incomplete_snapshot_is_rejected():
+    fake = FakeAk()
+    fake._spot = lambda count, unit, original=fake._spot: original(50, unit)
+    with pytest.raises(ProviderError):
+        provider(fake).market_snapshot(DAY)
 
 
-def test_sina_numeric_codes_do_not_leak_non_shares_into_shanghai_catalogue():
-    async def exercise():
-        fallback = pd.DataFrame(
-            [
-                {"代码": "600519", "名称": "贵州茅台", "最新价": 1500.0},
-                {"代码": "000001", "名称": "平安银行", "最新价": 10.0},
-                {"代码": "920000", "名称": "北交所样本", "最新价": 13.0},
-            ]
-        )
-        provider = AkShareMarketDataProvider(
-            spot_fetcher=lambda: (_ for _ in ()).throw(ConnectionError("primary")),
-            fallback_spot_fetcher=lambda: fallback,
-            retries=0,
-            use_spot_fallback=True,
-        )
-        quotes = await provider.fetch_quotes(["600519.SH"])
-        instruments = await provider.fetch_instruments()
-        await provider.close()
-        return quotes, instruments
-
-    quotes, instruments = asyncio.run(exercise())
-    assert [quote.symbol for quote in quotes] == ["600519.SH"]
-    assert [instrument.symbol for instrument in instruments] == ["600519.SH"]
+def test_index_quotes_prefer_sina_then_eastmoney():
+    spec = [IndexSpec("000001.SH", "上证指数")]
+    bar = provider(FakeAk()).index_quotes(spec, DAY)[0]
+    assert bar.close == 3500.0 and bar.pct_change == 0.5 and bar.name == "上证指数"
+    fallback = provider(FakeAk(fail={"stock_zh_index_spot_sina"})).index_quotes(spec, DAY)[0]
+    assert fallback.close == 3501.0
 
 
-def test_akshare_minute_bars_are_ordered_limited_and_cached():
-    async def exercise():
-        calls = []
-
-        def fetch_minute(**kwargs):
-            calls.append(kwargs)
-            assert kwargs["symbol"] == "600519"
-            assert kwargs["period"] == "5"
-            return pd.DataFrame(
-                [
-                    {"时间": "2026-08-22 10:00:00", "开盘": 10, "最高": 11, "最低": 9, "收盘": 10.5, "成交量": 10, "成交额": 100},
-                    {"时间": "2026-08-22 10:05:00", "开盘": 10.5, "最高": 12, "最低": 10, "收盘": 11.5, "成交量": 20, "成交额": 220},
-                    {"时间": "2026-08-22 10:10:00", "开盘": 11.5, "最高": 13, "最低": 11, "收盘": 12.5, "成交量": 30, "成交额": 360},
-                ]
-            )
-
-        provider = AkShareMarketDataProvider(
-            minute_fetcher=fetch_minute,
-            bars_cache_seconds=60,
-            clock=lambda: parse_market_time("2026-08-22T10:15:00+08:00"),
-        )
-        first = await provider.fetch_bars("600519.SH", interval="5m", limit=2)
-        second = await provider.fetch_bars("600519.SH", interval="5m", limit=1)
-        await provider.close()
-        return calls, first, second
-
-    calls, first, second = asyncio.run(exercise())
-    assert len(calls) == 1
-    assert [bar.timestamp.minute for bar in first] == [5, 10]
-    assert first[0].close == Decimal("11.5")
-    assert first[1].volume == 30
-    assert second[0].timestamp.minute == 10
-    assert all(bar.source == "akshare" for bar in first)
+def test_limit_pool_mapping():
+    stock = provider(FakeAk()).limit_pool(DAY, LimitKind.UP)[0]
+    assert stock.symbol == "000002.SZ" and stock.name == "万科A"   # 全角字符与空格被规整
+    assert stock.boards == 3 and stock.open_count == 1 and stock.first_time == "09:30:00"
+    assert stock.industry == "房地产" and stock.seal_amount == 5.0e7
 
 
-def test_akshare_daily_bars_map_period_and_timezone():
-    async def exercise():
-        calls = []
+def test_stock_history_is_qfq_with_derived_pct_change():
+    bars = provider(FakeAk()).stock_history("600519.SH", 60)
+    assert [bar.day for bar in bars] == [date(2026, 6, 9), date(2026, 6, 10)]
+    assert bars[-1].pre_close == 101.0 and bars[-1].pct_change == pytest.approx(2.0)
+    assert bars[-1].turnover_rate == pytest.approx(1.2)  # 新浪的换手率是小数，统一成百分数
 
-        def fetch_history(**kwargs):
-            calls.append(kwargs)
-            return pd.DataFrame(
-                [
-                    {"日期": "2026-08-20", "开盘": 10, "最高": 11, "最低": 9, "收盘": 10.5, "成交量": 10, "成交额": 100},
-                    {"日期": "2026-08-21", "开盘": 10.5, "最高": 12, "最低": 10, "收盘": 11.5, "成交量": 20, "成交额": 220},
-                ]
-            )
 
-        provider = AkShareMarketDataProvider(history_fetcher=fetch_history)
-        bars = await provider.fetch_bars("600519.SH", interval="1d", limit=10)
-        await provider.close()
-        return calls, bars
-
-    calls, bars = asyncio.run(exercise())
-    assert calls[0]["period"] == "daily"
-    assert [bar.timestamp.isoformat() for bar in bars] == [
-        "2026-08-20T00:00:00+08:00",
-        "2026-08-21T00:00:00+08:00",
-    ]
+def test_flash_news_survives_partial_source_failure():
+    items = provider(FakeAk()).flash_news()   # 其余来源在假模块里不存在，应被隔离而不是整体失败
+    assert len(items) == 1
+    item = items[0]
+    assert item.source == "财联社" and item.published_at.isoformat() == "2026-06-11T10:05:00+08:00"

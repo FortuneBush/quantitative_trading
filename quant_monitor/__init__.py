@@ -1,4 +1,6 @@
-"""Local-first China A-share quantitative monitoring platform."""
+"""A 股复盘台：每日复盘、消息收集与次日展望的本地研究平台。
 
-__version__ = "0.1.0"
+平台只产生研究结论，不连接券商、不下单。
+"""
 
+__version__ = "2.0.0"

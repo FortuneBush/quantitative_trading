@@ -3,442 +3,51 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#081019">
-  <meta name="description" content="本地银行板块 A 股量化研究监控平台">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c2430'/%3E%3Cpath d='M7 23l6-7 4 3 8-11' fill='none' stroke='%2320c7b7' stroke-width='2.5'/%3E%3C/svg%3E">
-  <title>QuantScope · 银行板块量化监控</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <meta name="description" content="本地运行的 A 股每日复盘、消息收集与次日展望平台">
+  <title>A股复盘台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpath d='M9 8v16M9 12h0M16 6v20M23 10v12' stroke='%23fff' stroke-width='1.6' stroke-linecap='round'/%3E%3Crect x='7' y='11' width='4' height='8' rx='1' fill='%23e5483e'/%3E%3Crect x='14' y='10' width='4' height='11' rx='1' fill='%2317a366'/%3E%3Crect x='21' y='13' width='4' height='6' rx='1' fill='%23e5483e'/%3E%3C/svg%3E">
+  <script>
+    // 在首屏渲染前应用已保存的主题，避免闪烁。
+    (function () {
+      try {
+        var theme = localStorage.getItem("qd-theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
-  <a class="skip-link" href="#main-content">跳到主要内容</a>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand" aria-label="QuantScope A股量化监控">
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/review" aria-label="A股复盘台">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" role="img"><path d="M5 22.5 11 16l5 4 10-11"/><path d="M21 9h5v5"/><path class="brand-axis" d="M5 7v18h22"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M6 4v16M12 3v18M18 6v13"/>
+            <rect x="4" y="8" width="4" height="7" rx="1" fill="currentColor" stroke="none"/>
+            <rect x="10" y="7" width="4" height="9" rx="1" fill="currentColor" stroke="none"/>
+            <rect x="16" y="10" width="4" height="5" rx="1" fill="currentColor" stroke="none"/>
+          </svg>
         </span>
-        <span><strong>QuantScope</strong><small>银行板块量化监控</small></span>
+        <span class="brand-text">
+          <span class="brand-name">复盘台</span><br>
+          <span class="brand-sub">A 股 · 每日研究</span>
+        </span>
+      </a>
+      <nav class="nav" id="nav" aria-label="主导航"></nav>
+      <div class="sidebar-foot">
+        <div class="sync-card" id="sync-card" aria-live="polite"></div>
+        <div class="foot-row">
+          <span id="clock">--:--</span>
+          <button class="btn ghost small" id="theme-toggle" type="button" title="切换浅色 / 深色">主题</button>
+        </div>
       </div>
-
-      <div class="topbar-status" aria-label="连接与市场状态">
-        <div class="market-clock">
-          <span id="market-badge" class="status-pill neutral"><i></i><span>判断中</span></span>
-          <time id="clock" datetime="">--:--:--</time>
-          <small>北京时间</small>
-        </div>
-        <div class="connection-group">
-          <span id="api-status" class="status-pill neutral" title="浏览器到本地 HTTP API 的连接状态"><i></i><span>本地 API 检查中</span></span>
-          <span id="ws-status" class="status-pill neutral" title="浏览器到本地服务的增量推送通道；不代表上游供应商提供 WebSocket"><i></i><span>本地推送连接中</span></span>
-          <span id="provider-status" class="status-pill neutral" title="本地服务访问上游行情 API 的状态"><i></i><span>行情源检查中</span></span>
-        </div>
-        <button id="refresh-all" class="icon-button" type="button" title="刷新本地缓存视图（不主动消耗额度）" aria-label="刷新本地缓存视图">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M19 11a7.5 7.5 0 1 0 .1 4"/></svg>
-        </button>
-        <button id="theme-toggle" class="icon-button preference-button" type="button" title="切换主题" aria-label="切换主题">☼</button>
-        <button id="density-toggle" class="icon-button preference-button" type="button" title="切换紧凑布局" aria-label="切换紧凑布局">↕</button>
-      </div>
-    </header>
-
-    <nav class="view-nav" aria-label="工作台视图">
-      <div class="view-nav-inner">
-        <span class="view-nav-label">工作台</span>
-        <button class="view-nav-link active" type="button" data-scroll-target="overview-cards">总览</button>
-        <button class="view-nav-link" type="button" data-scroll-target="watchlist-title">自选行情</button>
-        <button class="view-nav-link" type="button" data-scroll-target="research-runs-title">研究历史</button>
-        <button class="view-nav-link" type="button" data-scroll-target="system-title">运行状态</button>
-        <span class="view-nav-spacer"></span>
-        <span class="view-nav-hint">数据来自本地缓存</span>
-      </div>
-    </nav>
-
-    <main id="main-content" class="dashboard" tabindex="-1">
-      <section class="hero-row" aria-labelledby="page-title">
-        <div>
-          <p class="eyebrow">BANK SECTOR RESEARCH</p>
-          <h1 id="page-title">银行板块量化监控</h1>
-          <p id="last-updated" class="muted">正在连接本地数据服务…</p>
-        </div>
-        <div class="hero-actions">
-          <button id="collect-now" class="secondary-button" type="button" title="主动请求一次最新行情，可能消耗数据源额度">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.3"/><path d="M4 20v-4.7h4.7"/></svg>
-            采集最新行情
-          </button>
-          <button id="open-settings" class="secondary-button" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.96 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15 1.7 1.7 0 0 0 3.08 14H3v-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9 1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/></svg>
-            数据设置
-          </button>
-        </div>
-      </section>
-
-      <section id="readiness-banner" class="readiness-banner" aria-labelledby="readiness-title" aria-live="polite" hidden>
-        <div class="readiness-copy">
-          <span id="readiness-icon" class="readiness-icon" aria-hidden="true"></span>
-          <div>
-            <div class="readiness-heading">
-              <h2 id="readiness-title">服务已启动，历史数据在后台准备</h2>
-              <span id="readiness-badge" class="status-pill neutral"><i></i><span>等待进度</span></span>
-            </div>
-            <p id="readiness-summary">已准备 0 / 0 只股票</p>
-            <p id="readiness-detail" class="muted">页面可以继续访问；量化排名将在历史日线满足要求后自动出现。</p>
-          </div>
-        </div>
-        <div class="readiness-progress-wrap">
-          <div
-            id="readiness-progress"
-            class="readiness-progress"
-            role="progressbar"
-            aria-label="历史日线准备进度"
-            aria-valuemin="0"
-            aria-valuemax="0"
-            aria-valuenow="0"
-          ><span id="readiness-progress-bar"></span></div>
-          <span id="readiness-percent">0%</span>
-        </div>
-      </section>
-
-      <div class="hero-dashboard-grid">
-      <section id="overview-cards" class="overview-grid" aria-label="银行板块覆盖率、涨跌家数、中位涨幅与额度概览" aria-live="polite">
-        <article class="metric-card skeleton-card"><span class="skeleton short"></span><span class="skeleton value"></span><span class="skeleton medium"></span></article>
-        <article class="metric-card skeleton-card"><span class="skeleton short"></span><span class="skeleton value"></span><span class="skeleton medium"></span></article>
-        <article class="metric-card skeleton-card"><span class="skeleton short"></span><span class="skeleton value"></span><span class="skeleton medium"></span></article>
-        <article class="metric-card skeleton-card"><span class="skeleton short"></span><span class="skeleton value"></span><span class="skeleton medium"></span></article>
-      </section>
-
-      <section id="decision-digest-panel" class="panel decision-digest-panel" aria-labelledby="decision-digest-title" aria-live="polite">
-        <header class="panel-header">
-          <div>
-            <p class="panel-kicker">DAILY RESEARCH DIGEST</p>
-            <h2 id="decision-digest-title">每日决策摘要 <small>缓存聚合 · 研究信号</small></h2>
-          </div>
-          <span id="decision-digest-status" class="status-pill neutral"><i></i><span>读取中</span></span>
-        </header>
-        <div class="decision-digest-summary">
-          <p id="decision-digest-summary" class="panel-note">正在读取本地行情、信号和告警摘要…</p>
-          <p id="decision-digest-quality" class="panel-note">数据质量：—</p>
-        </div>
-        <p id="decision-digest-warnings" class="panel-note">限制：—</p>
-      </section>
-      <section id="task-strip" class="panel task-strip-panel" aria-labelledby="task-strip-title" aria-live="polite">
-        <header class="panel-header compact-panel-header">
-          <div><p class="panel-kicker">WORKSPACE STATUS</p><h2 id="task-strip-title">任务与数据状态 <small>实时缓存</small></h2></div>
-          <span id="task-strip-badge" class="status-pill neutral"><i></i><span>检查中</span></span>
-        </header>
-        <div class="task-strip-grid">
-          <div class="task-status-item"><span class="task-status-icon" id="task-collector-icon">●</span><div><strong>行情采集</strong><small id="task-collector-text">检查中</small></div></div>
-          <div class="task-status-item"><span class="task-status-icon" id="task-history-icon">●</span><div><strong>历史补数</strong><small id="task-history-text">检查中</small></div></div>
-          <div class="task-status-item"><span class="task-status-icon" id="task-research-icon">●</span><div><strong>研究运行</strong><small id="task-research-text">检查中</small></div></div>
-        </div>
-      </section>
-      </div>
-
-      <section class="panel sector-treemap-panel" aria-labelledby="sector-treemap-title">
-        <header class="panel-header">
-          <div>
-            <p class="panel-kicker">MARKET CLOUD</p>
-            <h2 id="sector-treemap-title">电子云图 <small>板块面积按成交额，红涨绿跌</small></h2>
-          </div>
-          <div class="treemap-meta">
-            <span id="sector-treemap-source" class="status-pill neutral"><i></i><span>等待行情</span></span>
-            <span id="sector-treemap-live" class="status-pill neutral"><i></i><span>等待推送</span></span>
-            <span id="sector-treemap-coverage" class="count-badge">行情 — / 目录 —</span>
-            <span id="sector-treemap-asof" class="count-badge">数据时间 —</span>
-          </div>
-        </header>
-        <div id="sector-treemap" class="sector-treemap" aria-live="polite">
-          <div class="sector-treemap-empty">正在读取行业行情…</div>
-        </div>
-        <div class="sector-treemap-legend" aria-label="电子云图图例">
-          <span><i class="cloud-swatch up"></i>上涨</span>
-          <span><i class="cloud-swatch flat"></i>平盘 / 时间待核验</span>
-          <span><i class="cloud-swatch down"></i>下跌</span>
-          <span class="cloud-legend-hint">面积越大代表成交额越高</span>
-        </div>
-        <p id="sector-treemap-note" class="panel-note">行业分类和个股快照仅读取本地缓存；点击个股可查看下方价格走势与研究分析。</p>
-      </section>
-
-      <section id="catalogue-panel" class="panel catalogue-panel" aria-labelledby="catalogue-title">
-        <header class="panel-header">
-          <div>
-            <p class="panel-kicker">SECURITY MASTER</p>
-            <h2 id="catalogue-title">全市场证券目录 <small>名称、代码与交易状态</small></h2>
-          </div>
-          <div class="catalogue-meta">
-            <span id="catalogue-source" class="status-pill neutral"><i></i><span>读取目录中</span></span>
-            <span id="catalogue-count" class="count-badge">— 只</span>
-          </div>
-        </header>
-        <div id="catalogue-toolbar" class="catalogue-toolbar" role="search" aria-label="全市场证券目录检索">
-          <label class="catalogue-search"><span class="sr-only">搜索证券名称或代码</span><input id="catalogue-search" type="search" inputmode="search" autocomplete="off" placeholder="搜索名称 / 代码（如 600519 或 茅台）"></label>
-          <label><span class="sr-only">交易所筛选</span><select id="catalogue-exchange"><option value="all">全部交易所</option><option value="SH">沪市 SH</option><option value="SZ">深市 SZ</option><option value="BJ">北交所 BJ</option></select></label>
-          <label><span class="sr-only">证券类型筛选</span><select id="catalogue-type"><option value="all">全部类型</option><option value="stock">股票</option><option value="etf">ETF</option><option value="fund">基金</option><option value="index">指数</option><option value="bond">债券</option><option value="other">其他</option></select></label>
-          <label><span class="sr-only">上市状态筛选</span><select id="catalogue-status"><option value="all">全部状态</option><option value="active">正常上市</option><option value="inactive">非活跃 / 已退市</option></select></label>
-          <button id="catalogue-refresh" class="secondary-button" type="button" title="显式刷新供应商证券目录，可能消耗一次 API 额度">刷新目录</button>
-        </div>
-        <div class="catalogue-summary" aria-live="polite">
-          <p id="catalogue-note" class="panel-note">目录默认读取本地 SQLite 缓存；检索、筛选和分页不会访问上游。</p>
-          <span id="catalogue-coverage" class="catalogue-coverage">覆盖率 —</span>
-        </div>
-        <div class="table-scroll catalogue-table-scroll">
-          <table class="catalogue-table">
-            <caption class="sr-only">全市场证券目录；点击证券可查看行情与研究分析</caption>
-            <thead><tr><th scope="col">证券名称 / 代码</th><th scope="col">交易所</th><th scope="col">类型</th><th scope="col">上市日期</th><th scope="col">状态</th></tr></thead>
-            <tbody id="catalogue-body"><tr><td colspan="5"><div class="inline-loader"><i></i>正在读取本地证券目录…</div></td></tr></tbody>
-          </table>
-        </div>
-        <footer class="catalogue-pagination" aria-label="证券目录分页">
-          <button id="catalogue-prev" class="icon-button" type="button" aria-label="上一页" disabled>‹</button>
-          <span id="catalogue-page" class="catalogue-page">第 1 / 1 页</span>
-          <button id="catalogue-next" class="icon-button" type="button" aria-label="下一页" disabled>›</button>
-          <label class="catalogue-page-size"><span>每页</span><select id="catalogue-page-size" aria-label="每页显示数量"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option></select><span>条</span></label>
-        </footer>
-      </section>
-
-      <section class="insights-grid" aria-label="银行板块广度与量化分析">
-        <section class="panel market-insights-panel" aria-labelledby="market-insights-title">
-          <header class="panel-header">
-            <div>
-              <p class="panel-kicker">BANK SECTOR SCOPE</p>
-              <h2 id="market-insights-title">银行板块概览</h2>
-            </div>
-            <div class="insight-meta">
-              <span id="market-source" class="status-pill neutral"><i></i><span>等待快照</span></span>
-              <span id="market-total" class="count-badge">— 只</span>
-              <span id="bank-quota-badge" class="count-badge quota-badge">额度 —</span>
-            </div>
-          </header>
-          <div id="market-breadth" class="breadth-grid" aria-live="polite">
-            <div class="breadth-item"><span>上涨</span><strong>—</strong></div>
-            <div class="breadth-item"><span>下跌</span><strong>—</strong></div>
-            <div class="breadth-item"><span>平盘</span><strong>—</strong></div>
-            <div class="breadth-item"><span>中位涨幅</span><strong>—</strong></div>
-          </div>
-          <div class="bank-rankings-grid">
-            <section class="leader-column" aria-labelledby="gainers-title">
-              <h3 id="gainers-title">银行涨幅榜 <small>按涨跌幅</small></h3>
-              <ol id="market-gainers" class="leader-list"><li class="leader-empty">等待行情快照</li></ol>
-            </section>
-            <section class="leader-column" aria-labelledby="losers-title">
-              <h3 id="losers-title">银行跌幅榜 <small>按涨跌幅</small></h3>
-              <ol id="market-losers" class="leader-list"><li class="leader-empty">等待行情快照</li></ol>
-            </section>
-            <section class="leader-column" aria-labelledby="turnover-title">
-              <h3 id="turnover-title">成交额榜 <small>本地快照排序</small></h3>
-              <ol id="market-turnover" class="leader-list"><li class="leader-empty">等待行情快照</li></ol>
-            </section>
-            <section class="leader-column" aria-labelledby="research-rank-title">
-              <h3 id="research-rank-title">研究排序 <small>仅用缓存分析</small></h3>
-              <ol id="market-research" class="leader-list"><li class="leader-empty">等待量化分析</li></ol>
-            </section>
-          </div>
-          <p id="market-insights-note" class="panel-note" aria-live="polite">银行分类、行情覆盖率与排名均来自服务端聚合缓存；筛选和排序不会额外消耗 API 额度。</p>
-        </section>
-
-        <section class="panel analysis-panel" aria-labelledby="analysis-title">
-          <header class="panel-header">
-            <div>
-              <p class="panel-kicker">EXPLAINABLE RESEARCH</p>
-              <h2 id="analysis-title"><span id="analysis-name">选择股票</span> <small id="analysis-symbol">—</small></h2>
-            </div>
-            <span id="analysis-status" class="status-pill neutral"><i></i><span>等待分析</span></span>
-          </header>
-          <div id="analysis-summary" class="analysis-summary" aria-live="polite">
-            <div class="analysis-verdict"><span class="analysis-label">研究偏向</span><strong id="analysis-verdict-value">—</strong><small id="analysis-verdict-note">选择银行股后读取缓存分析</small></div>
-            <div class="analysis-score"><span id="analysis-score-label" class="analysis-label">趋势分数</span><strong id="analysis-score-value">—</strong><small>规则化研究指标，不是收益承诺</small></div>
-            <div class="analysis-score"><span class="analysis-label">风险等级</span><strong id="analysis-risk-value">—</strong><small id="analysis-risk-note">等待波动率</small></div>
-          </div>
-          <div id="analysis-quality" class="analysis-quality" aria-label="研究数据质量" aria-live="polite">
-            <span id="analysis-quality-status" class="quality-chip neutral">数据质量 —</span>
-            <span id="analysis-quality-coverage" class="quality-chip neutral">样本 —</span>
-            <span id="analysis-quality-asof" class="quality-chip neutral">日线截至 —</span>
-            <span id="analysis-entry-gate" class="quality-chip neutral">入场门控 —</span>
-          </div>
-          <div id="analysis-metrics" class="analysis-metrics" aria-live="polite">
-            <div><span>相对 120 日均线</span><strong>—</strong></div>
-            <div><span>20 / 60 日均线</span><strong>—</strong></div>
-            <div><span>同业排名</span><strong>—</strong></div>
-            <div><span>60 日波动率</span><strong>—</strong></div>
-            <div><span>60-5 日动量</span><strong>—</strong></div>
-            <div><span>60 日回撤</span><strong>—</strong></div>
-          </div>
-          <div id="analysis-research-details" class="research-details" aria-live="polite">
-            <section><h3>研究证据</h3><ul id="analysis-evidence"><li>选择银行股后展示可复核证据</li></ul></section>
-            <section><h3>主要风险</h3><ul id="analysis-risks"><li>等待风险指标与数据质量</li></ul></section>
-            <section><h3>失效条件</h3><ul id="analysis-invalidations"><li>等待策略提供明确失效条件</li></ul></section>
-          </div>
-          <div id="analysis-factor-breakdown" class="analysis-factor-breakdown" aria-live="polite"></div>
-          <section id="bank-fundamentals" class="bank-fundamentals" aria-label="银行基本面事实与独立研究评分" aria-live="polite" hidden></section>
-          <p id="analysis-note" class="panel-note">板块页优先使用服务端已缓存的分析，不会自动逐只请求历史数据；所有结论仅供研究观察，不构成投资建议。</p>
-        </section>
-      </section>
-
-      <div class="content-grid">
-        <section class="panel watchlist-panel" aria-labelledby="watchlist-title">
-          <header class="panel-header">
-            <div>
-              <p class="panel-kicker">BANK UNIVERSE</p>
-              <h2 id="watchlist-title">银行股行情</h2>
-            </div>
-            <span id="watchlist-count" class="count-badge">0 只</span>
-          </header>
-          <div id="bank-toolbar" class="bank-toolbar" role="search" aria-label="银行股本地筛选与排序" hidden>
-            <label class="bank-search"><span class="sr-only">搜索银行名称或代码</span><input id="bank-search" type="search" inputmode="search" autocomplete="off" placeholder="搜索名称 / 代码"></label>
-            <label><span class="sr-only">交易所筛选</span><select id="bank-exchange"><option value="all">全部市场</option><option value="SH">沪市</option><option value="SZ">深市</option></select></label>
-            <label><span class="sr-only">排序方式</span><select id="bank-sort"><option value="change_desc">涨幅从高到低</option><option value="change_asc">涨幅从低到高</option><option value="turnover_desc">成交额从高到低</option><option value="research_desc">研究分数从高到低</option><option value="symbol_asc">代码从小到大</option></select></label>
-            <div id="bank-filter" class="filter-segment" role="group" aria-label="行情状态筛选">
-              <button class="filter-chip active" type="button" data-filter="all">全部</button>
-              <button class="filter-chip" type="button" data-filter="signals">有研究</button>
-              <button class="filter-chip" type="button" data-filter="review">待核验</button>
-            </div>
-          </div>
-          <div class="table-scroll">
-            <table class="quotes-table">
-              <caption class="sr-only">银行股批量行情与缓存量化研究结果；搜索、筛选和排序均在本地完成</caption>
-              <thead>
-                <tr><th scope="col">名称 / 代码</th><th scope="col">最新价</th><th scope="col">涨跌幅</th><th scope="col" class="optional-amount">成交额</th><th scope="col">研究偏向</th></tr>
-              </thead>
-              <tbody id="watchlist-body">
-                <tr><td colspan="5"><div class="inline-loader"><i></i>加载银行板块聚合缓存…</div></td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="panel chart-panel" aria-labelledby="chart-title">
-          <header class="panel-header chart-header">
-            <div>
-              <p class="panel-kicker">PRICE ACTION</p>
-              <h2 id="chart-title"><span id="selected-name">选择银行股</span> <small id="selected-symbol">—</small></h2>
-            </div>
-            <div class="chart-controls" aria-label="K线周期">
-              <button class="period-button" data-period="1m" type="button" disabled title="AShareHub 当前不提供分钟 K 线">分时</button>
-              <button class="period-button active" data-period="1d" type="button">日线</button>
-              <button class="period-button" data-period="1w" type="button" disabled title="AShareHub 当前只提供日线 K 线">周线</button>
-            </div>
-          </header>
-          <div id="chart-summary" class="chart-summary" aria-live="polite">
-            <strong id="selected-price">—</strong><span id="selected-change" class="muted">等待行情</span>
-            <span id="chart-provenance" class="chart-provenance neutral" title="K 线数据的缓存与可追溯性状态">K 线来源 —</span>
-            <span class="legend"><i class="ma5"></i>MA5 <i class="ma20"></i>MA20</span>
-          </div>
-          <div id="chart-wrap" class="chart-wrap">
-            <svg id="price-chart" viewBox="0 0 800 300" preserveAspectRatio="none" role="img" aria-labelledby="chart-title chart-desc">
-              <desc id="chart-desc">所选股票价格和移动平均线走势图</desc>
-            </svg>
-            <div id="chart-tooltip" class="chart-tooltip" hidden></div>
-            <div id="chart-empty" class="empty-overlay">
-              <span class="empty-icon" aria-hidden="true">⌁</span>
-              <strong>等待银行股选择</strong>
-              <small>板块模式不会自动逐只加载历史日线</small>
-            </div>
-          </div>
-          <div id="volume-wrap" class="volume-wrap" aria-label="成交量柱状图">
-            <div class="volume-label">VOL</div>
-            <svg id="volume-chart" viewBox="0 0 800 88" preserveAspectRatio="none" role="img"><title>成交量</title></svg>
-          </div>
-        </section>
-
-        <section class="panel feed-panel" aria-labelledby="alerts-title">
-          <header class="panel-header">
-            <div><p class="panel-kicker">MONITORING ALERTS</p><h2 id="alerts-title">监控告警</h2></div>
-            <span id="alert-count" class="count-badge warning">0 条</span>
-          </header>
-          <div id="alerts-list" class="event-list" aria-live="polite">
-            <div class="empty-state compact"><span>暂无告警</span><small>触发规则后会实时显示</small></div>
-          </div>
-        </section>
-
-        <section class="panel feed-panel" aria-labelledby="signals-title">
-          <header class="panel-header">
-            <div><p class="panel-kicker">RESEARCH SIGNALS</p><h2 id="signals-title">研究信号</h2></div>
-            <span id="signal-count" class="count-badge accent">0 个</span>
-          </header>
-          <div id="signals-list" class="event-list" aria-live="polite">
-            <div class="empty-state compact"><span>暂无研究信号</span><small>偏向标签不是交易指令</small></div>
-          </div>
-        </section>
-
-        <section class="panel system-panel" aria-labelledby="system-title">
-          <header class="panel-header">
-            <div><p class="panel-kicker">SYSTEM HEALTH</p><h2 id="system-title">系统状态</h2></div>
-            <span id="health-badge" class="status-pill neutral"><i></i><span>检查中</span></span>
-          </header>
-          <dl id="system-metrics" class="system-metrics">
-            <div><dt>数据延迟</dt><dd>—</dd></div>
-            <div><dt>数据源</dt><dd>未配置</dd></div>
-            <div><dt>运行时长</dt><dd>—</dd></div>
-            <div><dt>监控标的</dt><dd>—</dd></div>
-          </dl>
-          <div class="system-foot"><span id="heartbeat-dot" class="heartbeat"></span><span id="heartbeat-text">等待服务心跳</span></div>
-        </section>
-      </div>
-
-      <section class="panel research-runs-panel" aria-labelledby="research-runs-title">
-        <header class="panel-header">
-          <div>
-            <p class="panel-kicker">RESEARCH LAB</p>
-            <h2 id="research-runs-title">研究运行与结果对比 <small>本地不可变记录</small></h2>
-          </div>
-          <span id="research-runs-count" class="count-badge">读取中</span>
-        </header>
-        <div class="research-runs-toolbar">
-          <p id="research-runs-note" class="panel-note">仅读取 SQLite 中已保存的研究运行，不访问行情源；勾选至少两条运行即可比较。</p>
-          <button id="research-compare" class="secondary-button" type="button" disabled>比较选中运行</button>
-        </div>
-        <div class="research-runs-list" id="research-runs-list" aria-live="polite">
-          <div class="empty-state compact"><span>正在读取研究运行…</span><small>结果不会消耗数据源额度</small></div>
-        </div>
-        <div id="research-compare-result" class="research-compare-result" aria-live="polite" hidden></div>
-        <section id="research-report" class="research-report" aria-label="研究结果与风险报告" aria-live="polite" hidden></section>
-      </section>
-    </main>
+    </aside>
+    <main class="view" id="view" tabindex="-1"></main>
   </div>
-
-  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
-    <form method="dialog">
-      <header>
-        <div><p class="panel-kicker">LOCAL CONFIGURATION</p><h2 id="settings-title">数据与平台设置</h2></div>
-        <button class="icon-button close-button" value="cancel" aria-label="关闭设置" type="submit">×</button>
-      </header>
-      <div class="settings-content">
-        <section>
-          <h3>数据源</h3>
-          <div class="source-card">
-            <span class="source-icon" aria-hidden="true">API</span>
-            <div><strong>AShareHub 服务端行情接口</strong><p>通过 HTTP 批量获取自选实时快照，通过日线接口补充历史走势；本地 WebSocket 只转发采集结果。当前接口不提供五档盘口或分钟 K 线，非交易时段返回上一交易日收盘快照。</p></div>
-            <span class="status-pill ok"><i></i><span>服务端管理</span></span>
-          </div>
-        </section>
-        <section>
-          <h3>当前接口约定</h3>
-          <ul class="endpoint-list">
-            <li><code>GET /api/v1/sectors/banks</code><span>银行板块聚合缓存、排名与分析</span></li>
-            <li><code>GET /api/v1/market/electronic-cloud</code><span>电子云图：板块与个股缓存行情（不调用上游）</span></li>
-            <li><code>GET /api/v1/instruments</code><span>全市场证券目录（默认本地缓存，refresh=true 才刷新）</span></li>
-            <li><code>GET /api/v1/overview</code><span>通用市场概览兼容接口</span></li>
-            <li><code>GET /api/v1/dashboard/daily</code><span>每日研究决策摘要（JSON / Markdown，缓存只读）</span></li>
-            <li><code>GET /api/v1/market/quotes</code><span>缓存市场行情（refresh=true 才可能消耗额度）</span></li>
-            <li><code>GET /api/v1/watchlist</code><span>自选批量行情快照</span></li>
-            <li><code>GET /api/v1/bars/{symbol}</code><span>价格、均线和成交量</span></li>
-            <li><code>GET /api/v1/analysis/{symbol}</code><span>趋势、动量与风险分析</span></li>
-            <li><code>GET /api/v1/fundamentals/factors/as-of</code><span>点时点银行基本面因子（缓存只读）</span></li>
-            <li><code>GET /api/v1/alerts</code><span>告警记录</span></li>
-            <li><code>GET /api/v1/signals</code><span>策略信号</span></li>
-            <li><code>GET /api/v1/system/status</code><span>服务健康状态</span></li>
-            <li><code>WS /ws/market</code><span>本地采集结果增量推送</span></li>
-          </ul>
-        </section>
-        <p class="privacy-note"><span aria-hidden="true">⌂</span><span><strong>仅本地运行</strong>行情和策略数据由本机服务处理；Windows 一键脚本使用当前用户 DPAPI 加密凭据，并只向服务进程注入 API Key。AShareHub 套餐上限与本机软预算在系统状态中披露，页面显示的是本机进程估算值，不代表供应商账户的权威账单。</span></p>
-      </div>
-      <footer><button class="primary-button" value="default" type="submit">完成</button></footer>
-    </form>
-  </dialog>
-
-  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/bank-research.js" defer></script>
-  <script src="/static/research-report.js" defer></script>
-  <script src="/static/treemap.js" defer></script>
-  <script src="/static/catalogue.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/static/vendor/echarts.min.js" defer></script>
+  <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

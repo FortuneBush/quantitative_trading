@@ -1,35 +1,25 @@
-"""Persistence adapters."""
+"""SQLite 存储层：只负责读写，不取数、不做业务判断。"""
 
-from .migrations import (
-    InconsistentSchemaError,
-    MigrationChecksumError,
-    SchemaMigrationError,
-    UnsupportedSchemaVersionError,
-)
-from .sqlite import SQLiteRepository
-from .backup import (
-    BackupFreshness,
-    BackupResult,
-    BackupVerification,
-    RestoreDrillResult,
-    backup_sqlite,
-    check_backup_freshness,
-    restore_sqlite_to_empty_dir,
-    verify_sqlite,
+from quant_monitor.storage.database import Database
+from quant_monitor.storage.market import QFQ, RAW, MarketStore
+from quant_monitor.storage.news import NewsStore
+from quant_monitor.storage.research import (
+    ForecastStore,
+    JournalStore,
+    ReviewStore,
+    SyncStore,
+    WatchlistStore,
 )
 
 __all__ = [
-    "InconsistentSchemaError",
-    "MigrationChecksumError",
-    "SQLiteRepository",
-    "BackupFreshness",
-    "BackupResult",
-    "BackupVerification",
-    "RestoreDrillResult",
-    "backup_sqlite",
-    "check_backup_freshness",
-    "restore_sqlite_to_empty_dir",
-    "verify_sqlite",
-    "SchemaMigrationError",
-    "UnsupportedSchemaVersionError",
+    "Database",
+    "ForecastStore",
+    "JournalStore",
+    "MarketStore",
+    "NewsStore",
+    "QFQ",
+    "RAW",
+    "ReviewStore",
+    "SyncStore",
+    "WatchlistStore",
 ]
