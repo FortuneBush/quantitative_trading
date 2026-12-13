@@ -22,3 +22,8 @@ build/
 *.egg-info/
 .idea/
 .vscode/
+
+# 从服务器拷来的 q_platform：数据库和日志体积大，不入库；代码可以入库
+/q_platform.tar
+/q_platform/data/
+/q_platform_update.tar

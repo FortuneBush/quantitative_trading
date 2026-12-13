@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "q-platform"
+version = "0.1.0"
+description = "Low-cost A-share quantitative data ingestion with AkShare and SQLite"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=1.5",
+    "akshare>=1.16",
+    "loguru>=0.7",
+]
+
+[project.optional-dependencies]
+tushare = ["tushare>=1.4"]
+dev = ["pytest>=7.0"]
+
+[tool.setuptools.packages.find]
+include = ["q_platform*"]
