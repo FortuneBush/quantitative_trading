@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -24,8 +24,8 @@ from q_platform.clean.store import DAILY_COLUMNS, CleanStore
 from q_platform.clean.valuation import rebuild_total_share
 
 # 清洗逻辑的版本号：修改了派生字段的算法就加一，所有证券会在下次运行时自动重算。
-LOGIC_VERSION = 2
-BATCH = 200
+LOGIC_VERSION = 3
+BATCH = 100
 
 
 def open_raw(path: Union[str, Path]) -> sqlite3.Connection:
@@ -49,27 +49,43 @@ def raw_fingerprints(raw: sqlite3.Connection, symbols: Optional[Sequence[str]] =
         where = " WHERE symbol IN ({})".format(",".join("?" * len(symbols)))
         params = list(symbols)
     parts: Dict[str, List[str]] = {}
-    queries = (
+    queries = [
         "SELECT symbol, COUNT(*), MAX(trade_date), TOTAL(close), TOTAL(volume), TOTAL(outstanding_share) FROM daily_bars{} GROUP BY symbol",
         "SELECT symbol, COUNT(*), MAX(trade_date), TOTAL(hfq_factor) FROM adj_factors{} GROUP BY symbol",
         "SELECT symbol, COUNT(*), MAX(trade_date), TOTAL(total_mv) FROM valuations{} GROUP BY symbol",
-    )
+    ]
+    if _table_exists(raw, "st_periods"):
+        queries.append("SELECT symbol, COUNT(*), MAX(start_date), MAX(COALESCE(end_date, '-')) FROM st_periods{} GROUP BY symbol")
+    if _table_exists(raw, "st_coverage"):
+        queries.append("SELECT symbol, COUNT(*), MIN(start_date), MAX(end_date) FROM st_coverage{} GROUP BY symbol")
     for sql in queries:
         for row in raw.execute(sql.format(where), params):
             parts.setdefault(row[0], []).append("|".join(
                 "{:.6g}".format(v) if isinstance(v, float) else str(v) for v in row[1:]))
-    listing = dict(raw.execute(
-        "SELECT symbol, COALESCE(asset_type,'') || '|' || COALESCE(list_date,'') || '|' || (COALESCE(name,'') LIKE '%ST%') "
-        "FROM instruments"))
+    listing = dict(raw.execute("SELECT symbol, COALESCE(asset_type,'') || '|' || COALESCE(list_date,'') FROM instruments"))
     return {symbol: "v{};{};{}".format(LOGIC_VERSION, listing.get(symbol, ""), ";".join(values))
             for symbol, values in parts.items()}
 
 
+def _intervals(raw: sqlite3.Connection, table: str, batch: Sequence[str]) -> Dict[str, List[Tuple[str, Optional[str]]]]:
+    """读取一批证券的区间表（st_periods / st_coverage），没有这张表时返回空。"""
+
+    if not _table_exists(raw, table):
+        return {}
+    out: Dict[str, List[Tuple[str, Optional[str]]]] = {}
+    rows = raw.execute("SELECT symbol, start_date, end_date FROM {} WHERE symbol IN ({}) ORDER BY symbol, start_date"
+                       .format(table, ",".join("?" * len(batch))), list(batch))
+    for symbol, start, end in rows:
+        out.setdefault(symbol, []).append((start, end))
+    return out
+
+
 def _clean_symbol(symbol: str, meta: Dict[str, Any], bars: pd.DataFrame, samples: Optional[pd.DataFrame],
-                  calendar_index: Dict[str, int]):
+                  calendar_index: Dict[str, int], st_periods: Sequence[Tuple[str, Optional[str]]] = (),
+                  st_coverage: Sequence[Tuple[str, Optional[str]]] = ()):
     derived, issues = derive_daily(
         bars, symbol=symbol, asset_type=meta["asset_type"], list_date=meta["list_date"],
-        calendar_index=calendar_index, is_st_now="ST" in str(meta.get("name") or "").upper(),
+        calendar_index=calendar_index, st_periods=st_periods, st_coverage=st_coverage,
     )
     derived["total_share"] = np.nan
     derived["total_mv"] = np.nan
@@ -147,10 +163,12 @@ def build(
                 "ORDER BY symbol, trade_date".format(marks), raw, params=batch)
             bar_groups = dict(tuple(bars.groupby("symbol", sort=False)))
             sample_groups = dict(tuple(samples.groupby("symbol", sort=False)))
+            periods, coverage = _intervals(raw, "st_periods", batch), _intervals(raw, "st_coverage", batch)
             frames, issues, states = [], [], []
             for symbol in batch:
                 frame, found = _clean_symbol(symbol, meta[symbol], bar_groups.get(symbol, bars.iloc[0:0]),
-                                             sample_groups.get(symbol), calendar_index)
+                                             sample_groups.get(symbol), calendar_index,
+                                             periods.get(symbol, ()), coverage.get(symbol, ()))
                 frames.append(frame)
                 issues.extend(found)
                 states.append((symbol, meta[symbol]["asset_type"], current[symbol], len(frame),
@@ -213,6 +231,40 @@ def stale_checks(clean: sqlite3.Connection, calendar: List[str]) -> List[Dict[st
     return issues
 
 
+def index_bar_checks(raw: sqlite3.Connection, calendar: List[str], last_date: str,
+                     issue: Any) -> List[Dict[str, Any]]:
+    """指数日线：覆盖范围、区间内缺的交易日、落后于个股行情、单日涨跌超过成分股的涨跌幅上限（北证 30%，其余 20%）。"""
+
+    issues: List[Dict[str, Any]] = []
+    spans = raw.execute("SELECT index_code, MIN(trade_date), MAX(trade_date), COUNT(*), GROUP_CONCAT(DISTINCT source) "
+                        "FROM index_bars GROUP BY index_code ORDER BY index_code").fetchall()
+    if not spans:
+        issues.append(issue("no_index_bars", "info", "指数行情表是空的（python -m q_platform.data.index_bars 采集）"))
+        return issues
+    issues.append(issue("index_bars_coverage", "info", "指数日线 {} 个：{}".format(
+        len(spans), "，".join("{} {}~{}（{}）".format(code, first, last, source) for code, first, last, _, source in spans)),
+        dataset="index_bars"))
+    for code, first, last, count, _ in spans:
+        expected = [d for d in calendar if first <= d <= min(last, last_date)]
+        have = {row[0] for row in raw.execute("SELECT trade_date FROM index_bars WHERE index_code = ?", (code,))}
+        missing = [d for d in expected if d not in have]
+        if missing:
+            issues.append(issue("index_bars_gap", "warn", "{} 有 {} 个交易日缺指数行情：{}".format(
+                code, len(missing), "、".join(missing[:5])), missing[0], "index_bars"))
+        if last < last_date:
+            issues.append(issue("index_bars_stale", "warn", "{} 指数行情只到 {}，个股行情已到 {}".format(code, last, last_date),
+                                last, "index_bars"))
+        closes = pd.read_sql_query("SELECT trade_date, close FROM index_bars WHERE index_code = ? ORDER BY trade_date",
+                                   raw, params=(code,))
+        returns = closes["close"].pct_change()
+        cap = 0.30 if code.startswith("899") else 0.20          # 北证 50 的成分股涨跌幅限制是 30%（2024-10-08 真实涨了 24.7%）
+        jumps = closes[returns.abs() > cap]
+        if len(jumps):
+            issues.append(issue("index_bars_jump", "error", "{} 有 {} 天单日涨跌超过 {:.0%}：{}".format(
+                code, len(jumps), cap, "、".join(jumps["trade_date"].head(5))), jumps["trade_date"].iloc[0], "index_bars"))
+    return issues
+
+
 def universe_checks(raw: sqlite3.Connection, clean: sqlite3.Connection, meta: Dict[str, Dict[str, Any]],
                     calendar: List[str], orphan: Sequence[str]) -> List[Dict[str, Any]]:
     """只能在全市场层面发现的问题：幸存者偏差、某个交易日整体缺数据、缺失的数据集。"""
@@ -268,10 +320,22 @@ def universe_checks(raw: sqlite3.Connection, clean: sqlite3.Connection, meta: Di
     if not {"industry", "sw_industry"} & columns:
         issues.append(issue("no_industry", "info", "证券列表没有行业分类（sector 只是上市板块），无法做行业中性化", dataset="instruments"))
     if "index_bars" not in present:
-        issues.append(issue("no_index_bars", "info", "没有指数行情，业绩基准可暂用宽基 ETF（如 510300）代替"))
-    if not {"st_history", "name_history"} & present:
-        issues.append(issue("no_st_history", "info",
-                            "没有历史 ST 名单：st_like 是按 5% 涨跌停行为推断的，只能识别出现过涨跌停的风险警示区间"))
+        issues.append(issue("no_index_bars", "info", "没有指数行情（python -m q_platform.data.index_bars 采集），"
+                                                     "业绩基准可暂用宽基 ETF（如 510300）代替"))
+    else:
+        issues.extend(index_bar_checks(raw, calendar, last_date, issue))
+    st_rows = clean.execute(
+        "SELECT st_src, COUNT(*) FROM daily d JOIN symbol_state s ON s.symbol = d.symbol "
+        "WHERE s.asset_type = 'stock' GROUP BY st_src").fetchall()
+    st_mix = {src: count for src, count in st_rows}
+    total = sum(st_mix.values()) or 1
+    unknown = st_mix.get(2, 0)
+    if unknown:
+        issues.append(issue(
+            "st_status_unknown", "warn" if unknown / total > 0.05 else "info",
+            "股票日线中 ST 状态：时点数据 {:.1%}、按涨跌停推断 {:.1%}、未知 {:.1%}（未知按非 ST 处理，股池无法剔除这些日子里的 ST 股）。"
+            "运行 python -m q_platform.data.reference st-history 可采集时点 ST 记录".format(
+                st_mix.get(0, 0) / total, st_mix.get(1, 0) / total, unknown / total)))
     no_fin = clean.execute(
         "SELECT COUNT(*) FROM symbol_state s WHERE s.asset_type = 'stock' "
         "AND NOT EXISTS (SELECT 1 FROM fin_pit f WHERE f.symbol = s.symbol)").fetchone()[0]

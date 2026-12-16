@@ -16,11 +16,12 @@ import pandas as pd
 from q_platform.clean.bars import DERIVED_COLUMNS
 from q_platform.clean.fundamentals import PIT_COLUMNS
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+WRITE_CHUNK = 50000
 DAILY_COLUMNS = tuple(DERIVED_COLUMNS) + ("total_share", "total_mv", "mv_src")
 
 _TEXT = {"symbol", "trade_date", "report_date", "report_type", "avail_date", "avail_basis", "announce_date"}
-_INTEGER = {"factor_src", "gap_days", "one_word", "st_like", "flag", "fiscal_year", "period", "restated",
+_INTEGER = {"factor_src", "gap_days", "one_word", "st_like", "st_src", "flag", "fiscal_year", "period", "restated",
             "superseded", "audited"}
 
 
@@ -102,8 +103,17 @@ class CleanStore:
         self.conn.execute("PRAGMA temp_store = MEMORY")
         self.conn.execute("PRAGMA cache_size = -100000")   # 约 100 MB 页缓存
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate()
         self.set_meta("schema_version", str(SCHEMA_VERSION))
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """给旧版清洗库补上新增的列（值为空，随后由逻辑版本号触发的重算填上）。"""
+
+        existing = {row[1] for row in self.conn.execute("PRAGMA table_info(daily)")}
+        for column in DAILY_COLUMNS:
+            if column not in existing:
+                self.conn.execute("ALTER TABLE daily ADD COLUMN {}".format(_column_ddl(column)))
 
     def close(self) -> None:
         self.conn.close()
@@ -185,9 +195,10 @@ class CleanStore:
                 "DELETE FROM dq_issues WHERE symbol IN ({}) AND dataset IN ('daily_bars','adj_factors','valuations','instruments')"
                 .format(marks), list(symbols))
             rows = len(new)
-            if rows:
-                self.conn.executemany("INSERT OR REPLACE INTO daily VALUES ({})".format(placeholders),
-                                      _records(new, DAILY_COLUMNS))
+            sql = "INSERT OR REPLACE INTO daily ({}) VALUES ({})".format(
+                ", ".join('"{}"'.format(c) for c in DAILY_COLUMNS), placeholders)
+            for start in range(0, rows, WRITE_CHUNK):          # 分块转换，避免一次生成上百万个 Python 对象
+                self.conn.executemany(sql, _records(new.iloc[start: start + WRITE_CHUNK], DAILY_COLUMNS))
             self.add_issues(issues)
             self.conn.executemany(
                 "INSERT INTO symbol_state(symbol, asset_type, fingerprint, rows, first_date, last_date, built_at) "

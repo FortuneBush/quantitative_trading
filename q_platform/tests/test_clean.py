@@ -172,7 +172,7 @@ def test_chinext_limit_and_ipo_window():
     assert "return_exceeds_limit" not in checks(issues)              # 首日 +50% 不算异常
 
 
-def test_st_like_is_inferred_from_five_percent_limits():
+def test_st_like_is_inferred_from_five_percent_limits_using_only_past_data():
     dates = CALENDAR[:40]
     closes = [2.0]
     for i in range(1, 40):
@@ -181,28 +181,65 @@ def test_st_like_is_inferred_from_five_percent_limits():
     bars["high"] = bars["close"]
     out, _ = clean(bars)
     hits = out[out["ret"] > 0.04]
-    assert (hits["st_like"] == 1).all() and (hits["limit_pct"] == 0.05).all() and (hits["limit_state"] == 1).all()
+    # 第一次封在 5% 时还看不出来是 ST（只看过去），第二次起才确认
+    assert hits["st_like"].tolist() == [0] + [1] * (len(hits) - 1)
+    confirmed = hits.iloc[1:]
+    assert (confirmed["limit_pct"] == 0.05).all() and (confirmed["limit_state"] == 1).all()
+    assert (out["st_src"] == 1).all()                                  # 来源：按涨跌停推断
     # 普通股票涨 5% 不会被当成涨停
     normal, _ = clean(make_bars(CALENDAR[:3], [10.0, 10.5, 10.5]))
     assert normal["st_like"].sum() == 0 and normal["limit_state"].iloc[1] == 0.0
 
 
-def test_st_limit_reform_switches_to_name_based_flag():
-    late = [d for d in weekdays("2026-06-22", 16)]                    # 跨过 2026-07-06
+def test_st_inference_does_not_depend_on_future_prices():
+    """某一天的 ST 推断结果，不能因为之后的走势而改变。"""
+
+    dates = CALENDAR[:60]
+    closes = [2.0]
+    for i in range(1, 60):
+        closes.append(float(rules.round_price(closes[-1] * 1.05)) if i % 4 == 0 else closes[-1])
+    bars = make_bars(dates, closes)
+    bars["high"] = bars["close"]
+    full, _ = clean(bars)
+    for cut in (20, 33, 45):
+        partial, _ = clean(bars.iloc[:cut])
+        assert partial["st_like"].tolist() == full["st_like"].iloc[:cut].tolist()
+        assert partial["limit_pct"].tolist() == pytest.approx(full["limit_pct"].iloc[:cut].tolist(), nan_ok=True)
+    # 之后突然涨了 10%（看起来不像 ST 了）：过去几天的判断保持不变
+    changed = bars.copy()
+    changed.loc[50:, "close"] = changed.loc[50:, "close"] * 1.10
+    changed["high"] = changed["close"]
+    altered, _ = clean(changed)
+    assert altered["st_like"].iloc[:50].tolist() == full["st_like"].iloc[:50].tolist()
+
+
+def test_point_in_time_st_records_override_inference_within_coverage():
+    dates = CALENDAR[:10]
+    bars = make_bars(dates, [10.0] * 10)
+    out, _ = derive_daily(bars, symbol="300001", asset_type="stock", list_date="20100104", calendar_index=CAL_INDEX,
+                          st_periods=[(dates[3], dates[5])], st_coverage=[(dates[2], dates[7])])
+    # 2026 年才被 ST，不影响之前的日子：区间外一律不是 ST
+    assert out["st_like"].tolist() == [0, 0, 0, 1, 1, 1, 0, 0, 0, 0]
+    assert out["st_src"].tolist() == [2, 2, 0, 0, 0, 0, 0, 0, 2, 2]     # 覆盖范围外：未知（创业板无法推断）
+
+
+def test_st_after_limit_reform_is_unknown_without_records():
+    late = weekdays("2026-06-22", 16)                                  # 跨过 2026-07-06
     index = {d: i for i, d in enumerate(late)}
     closes = [2.0]
     for _ in range(1, 16):
-        closes.append(float(rules.round_price(closes[-1] * 1.05)))    # 每天都恰好涨 5% 并收在最高
+        closes.append(float(rules.round_price(closes[-1] * 1.05)))     # 每天都恰好涨 5% 并收在最高
     bars = make_bars(late, closes)
     bars["high"] = bars["close"]
-    out, _ = derive_daily(bars, symbol="600000", asset_type="stock", list_date="20100104",
-                          calendar_index=index, is_st_now=True)
+    out, _ = derive_daily(bars, symbol="600000", asset_type="stock", list_date="20100104", calendar_index=index)
     before, after = out[out["trade_date"] < rules.ST_LIMIT_END], out[out["trade_date"] >= rules.ST_LIMIT_END]
-    assert (before["limit_pct"].dropna() == 0.05).all() and (before["limit_state"].dropna() == 1).all()
-    assert (after["limit_pct"] == 0.10).all() and (after["limit_state"] == 0).all()   # 新规下 +5% 不是涨停
-    assert (after["st_like"] == 1).all()                              # 之后的状态取自当前简称
-    plain, _ = derive_daily(bars, symbol="600000", asset_type="stock", list_date="20100104", calendar_index=index)
-    assert (plain[plain["trade_date"] >= rules.ST_LIMIT_END]["st_like"] == 0).all()
+    # 第 1 行没有前收盘价，第 2 行是第一次封在 5%（还不能确认是 ST），从第 3 行起确认
+    assert (before["limit_pct"].iloc[2:] == 0.05).all() and (before["limit_state"].iloc[2:] == 1).all()
+    assert (after["limit_pct"] == 0.10).all() and (after["limit_state"] == 0).all()    # 新规下 +5% 不是涨停
+    assert (after["st_like"] == 0).all() and (after["st_src"] == 2).all()             # 无法推断：未知
+    known, _ = derive_daily(bars, symbol="600000", asset_type="stock", list_date="20100104", calendar_index=index,
+                            st_periods=[(late[0], late[-1])], st_coverage=[(late[0], late[-1])])
+    assert (known["st_like"] == 1).all() and (known["st_src"] == 0).all()
 
 
 def test_small_overshoot_is_noted_but_not_flagged():
@@ -482,3 +519,27 @@ def test_disclosure_fetch_is_idempotent_and_isolates_failures(tmp_path):
     disclosure.run(path, start_year=2021, refresh_recent=0, pause=0, ak_module=fake, today=date(2021, 12, 1))
     assert fake.calls == ["2021半年报", "2021三季"]                    # 已有的报告期不重复采集
     conn.close()
+
+
+def test_index_bar_checks():
+    from q_platform.clean.pipeline import index_bar_checks
+
+    raw = sqlite3.connect(":memory:")
+    raw.execute("CREATE TABLE index_bars (index_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, "
+                "volume REAL, amount REAL, source TEXT)")
+    calendar = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
+    raw.executemany("INSERT INTO index_bars (index_code, trade_date, close, source) VALUES (?, ?, ?, ?)",
+                    [("000300", "2026-12-01", 100.0, "csindex"), ("000300", "2026-12-03", 101.0, "csindex"),
+                     ("000300", "2026-12-04", 130.0, "csindex"), ("399006", "2026-12-01", 50.0, "sina"),
+                     ("899050", "2026-12-01", 100.0, "sina"), ("899050", "2026-12-02", 124.7, "sina"),
+                     ("899050", "2026-12-03", 110.0, "sina"), ("899050", "2026-12-04", 110.0, "sina")])
+
+    def issue(check, severity, detail, when=None, dataset="universe"):
+        return {"check": check, "severity": severity, "detail": detail, "trade_date": when, "dataset": dataset}
+
+    found = {i["check"]: i for i in index_bar_checks(raw, calendar, "2026-12-04", issue)}
+    assert found["index_bars_gap"]["trade_date"] == "2026-12-02"          # 区间内缺一天
+    assert found["index_bars_jump"]["trade_date"] == "2026-12-04"         # 101 -> 130 不可能
+    assert "899050" not in found["index_bars_jump"]["detail"]              # 北证 50 涨 24.7% 在 30% 限制以内
+    assert "399006" in found["index_bars_stale"]["detail"]               # 只到 12-01
+    assert "000300 2026-12-01~2026-12-04（csindex）" in found["index_bars_coverage"]["detail"]

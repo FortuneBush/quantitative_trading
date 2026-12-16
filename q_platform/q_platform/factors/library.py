@@ -1,0 +1,163 @@
+"""量价因子库。
+
+约定：
+* 所有因子都是"日期 × 股票"的矩阵，第 t 行只用第 t 行及以前的数据（t 日收盘后可算出）；
+* t 日没有成交（停牌、未上市、已退市）的格子为 NaN；
+* 价格一律用后复权价（不复权价 × 复权因子），所以分红送股不会制造假的涨跌；
+* 回看窗口里有成交的天数不足 80% 时记为 NaN，避免长期停牌后复牌的股票得到失真的数值。
+
+因子值按"字面意思"定义（例如 mom_20 就是过去 20 日涨幅），不预设方向：
+评估时 IC 为正说明"值越大、后续收益越高"（动量），为负说明相反（反转）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional
+
+import numpy as np
+import pandas as pd
+
+from q_platform.universe.pool import Panel
+
+MIN_FRACTION = 0.8
+PANEL_FIELDS = ("open", "close", "adj_factor", "ret", "turnover", "amount", "total_mv", "up_limit")
+
+
+class MarketData:
+    """因子计算用的基础矩阵（由 PoolData.panel 加载，字段见 PANEL_FIELDS）。"""
+
+    def __init__(self, panel: Panel) -> None:
+        missing = set(PANEL_FIELDS) - set(panel.values)
+        if missing:
+            raise ValueError("panel 缺少字段: {}".format(sorted(missing)))
+        self.panel = panel
+        self.dates = panel.dates
+        self.symbols = panel.symbols
+        self.present = panel.present
+        # 全部用 float32 存放：全市场十几年的宽表每个约 50~100 MB，精度对因子排序足够。
+        v = panel.values
+        f32 = np.float32
+        self.close_adj = (v["close"] * v["adj_factor"]).astype(f32)
+        self.open_adj = (v["open"] * v["adj_factor"]).astype(f32)
+        # 回看用：停牌日沿用停牌前最后一个收盘价
+        self.price = pd.DataFrame(self.close_adj).ffill().to_numpy(dtype=f32)
+        self.ret = np.where(self.present, v["ret"], np.nan).astype(f32)
+        self.turnover = np.where(self.present, v["turnover"], np.nan).astype(f32)
+        self.amount = np.where(self.present, v["amount"], np.nan).astype(f32)
+        self.total_mv = v["total_mv"].astype(f32)
+        self.open = v["open"].astype(f32)
+        self.up_limit = v["up_limit"].astype(f32)
+        self._traded: Dict[int, np.ndarray] = {}
+
+    def traded(self, window: int) -> np.ndarray:
+        """截至每一行，最近 window 个交易日里有成交的天数是否达到 80%。"""
+
+        if window not in self._traded:
+            count = pd.DataFrame(self.present.astype("float64")).rolling(window, min_periods=1).sum().to_numpy()
+            self._traded[window] = count >= MIN_FRACTION * window
+        return self._traded[window]
+
+    def valid(self, matrix: np.ndarray, window: int) -> np.ndarray:
+        return np.where(self.present & self.traded(window), matrix, np.nan)
+
+    def rolling(self, matrix: np.ndarray, window: int, how: str) -> np.ndarray:
+        frame = pd.DataFrame(matrix).rolling(window, min_periods=max(1, int(np.ceil(MIN_FRACTION * window))))
+        return getattr(frame, how)().to_numpy(dtype=np.float32)
+
+    def lag(self, matrix: np.ndarray, rows: int) -> np.ndarray:
+        out = np.full(matrix.shape, np.nan, dtype=matrix.dtype)
+        if rows < len(matrix):
+            out[rows:] = matrix[:-rows]
+        return out
+
+
+@dataclass(frozen=True)
+class Factor:
+    name: str
+    label: str
+    family: str
+    lookback: int                         # 需要的历史交易日数
+    func: Callable[[MarketData], np.ndarray]
+    note: str = ""
+
+    def compute(self, m: MarketData) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            values = self.func(m)
+        values = np.where(np.isfinite(values), values, np.nan)
+        return np.where(m.present, values, np.nan).astype(np.float32)
+
+
+def _momentum(n: int, skip: int = 0) -> Callable[[MarketData], np.ndarray]:
+    def compute(m: MarketData) -> np.ndarray:
+        return m.valid(m.lag(m.price, skip) / m.lag(m.price, n) - 1.0 if skip else m.price / m.lag(m.price, n) - 1.0, n)
+    return compute
+
+
+def _ma_dev(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.price / m.rolling(m.price, n, "mean") - 1.0, n)
+
+
+def _ma_trend(short: int, long: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(m.price, short, "mean") / m.rolling(m.price, long, "mean") - 1.0, long)
+
+
+def _high(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.price / m.rolling(m.price, n, "max") - 1.0, n)
+
+
+def _volatility(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(m.ret, n, "std"), n)
+
+
+def _risk_adjusted_momentum(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid((m.price / m.lag(m.price, n) - 1.0) / (m.rolling(m.ret, n, "std") * np.sqrt(n)), n)
+
+
+def _max_return(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(m.ret, n, "max"), n)
+
+
+def _turnover(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(m.turnover, n, "mean"), n)
+
+
+def _turnover_ratio(short: int, long: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(m.turnover, short, "mean") / m.rolling(m.turnover, long, "mean"), long)
+
+
+def _amihud(n: int) -> Callable[[MarketData], np.ndarray]:
+    return lambda m: m.valid(m.rolling(np.abs(m.ret) / m.amount * 1e8, n, "mean"), n)
+
+
+def _size(m: MarketData) -> np.ndarray:
+    return np.log(np.where(m.total_mv > 0, m.total_mv, np.nan))
+
+
+FACTORS: Dict[str, Factor] = {f.name: f for f in [
+    Factor("mom_5", "5日涨幅", "动量/反转", 5, _momentum(5), "短期：A 股通常是反转（涨多了回落）"),
+    Factor("mom_20", "20日涨幅", "动量/反转", 20, _momentum(20)),
+    Factor("mom_60", "60日涨幅", "动量/反转", 60, _momentum(60)),
+    Factor("mom_120", "120日涨幅", "动量/反转", 120, _momentum(120)),
+    Factor("mom_250_20", "12-1 动量", "动量/反转", 250, _momentum(250, 20), "过去一年涨幅，剔除最近 20 日"),
+    Factor("radj_mom_60", "风险调整动量", "动量/反转", 60, _risk_adjusted_momentum(60), "60日涨幅 ÷ 同期波动"),
+    Factor("ma_dev_20", "偏离20日均线", "趋势", 20, _ma_dev(20)),
+    Factor("ma_dev_60", "偏离60日均线", "趋势", 60, _ma_dev(60)),
+    Factor("ma_trend_20_60", "20/60日均线差", "趋势", 60, _ma_trend(20, 60)),
+    Factor("high_250", "距一年高点", "趋势", 250, _high(250), "0 表示正处在一年新高"),
+    Factor("vol_20", "20日波动率", "波动", 20, _volatility(20)),
+    Factor("max_ret_20", "20日最大单日涨幅", "波动", 20, _max_return(20), "彩票型股票"),
+    Factor("turn_20", "20日均换手率", "流动性", 20, _turnover(20)),
+    Factor("turn_ratio_5_60", "换手率异动", "流动性", 60, _turnover_ratio(5, 60), "近 5 日换手 ÷ 近 60 日换手"),
+    Factor("amihud_20", "非流动性", "流动性", 20, _amihud(20), "每亿元成交引起的价格变化"),
+    Factor("size", "总市值（对数）", "规模", 1, _size),
+]}
+
+
+def resolve(names: Optional[List[str]] = None) -> List[Factor]:
+    if not names:
+        return list(FACTORS.values())
+    unknown = [n for n in names if n not in FACTORS]
+    if unknown:
+        raise ValueError("未知因子: {}；可用：{}".format(", ".join(unknown), ", ".join(FACTORS)))
+    return [FACTORS[n] for n in names]

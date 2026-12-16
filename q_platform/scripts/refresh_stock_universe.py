@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from io import BytesIO
 import json
 from pathlib import Path
+import time
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
@@ -20,18 +22,29 @@ from q_platform.data.base_fetcher import RateLimiter
 
 
 class ExchangeLists:
-    def __init__(self, *, direct: bool = False, rpm: float = 50):
+    def __init__(self, *, direct: bool = False, rpm: float = 50, retry_wait: float = 5.0):
+        self.retry_wait = retry_wait
         self.session = requests.Session()
         self.session.trust_env = not direct
         self.session.headers.update({"User-Agent": "Mozilla/5.0"})
         self.limiter = RateLimiter(rpm=rpm)
         self.counts: dict[str, int] = {}
 
-    def request(self, method: str, url: str, **kwargs) -> requests.Response:
-        self.limiter.acquire()
-        response = self.session.request(method, url, timeout=(8, 20), **kwargs)
-        response.raise_for_status()
-        return response
+    def request(self, method: str, url: str, *, attempts: int = 6, **kwargs) -> requests.Response:
+        """失败（超时、代理断开、4xx/5xx）时等待递增的时间后重试；北交所网站经代理访问时经常超时。"""
+        for attempt in range(1, attempts + 1):
+            self.limiter.acquire()
+            try:
+                response = self.session.request(method, url, timeout=(30, 60), **kwargs)
+                response.raise_for_status()
+                return response
+            except requests.RequestException as exc:
+                if attempt == attempts:
+                    raise
+                wait = self.retry_wait * attempt
+                print(f"{urlsplit(url).netloc} 第 {attempt} 次请求失败（{type(exc).__name__}），{wait:.0f}s 后重试", flush=True)
+                time.sleep(wait)
+        raise AssertionError("unreachable")
 
     @staticmethod
     def normalize(raw: pd.DataFrame, *, code: str, name: str, date: str,

@@ -1,0 +1,131 @@
+#!/bin/bash
+# 收盘后数据更新（需要时在 8x-5090 服务器上手动运行，不做定时）：采集 → 时点参考数据 → 清洗 → 报告；周五（或 WEEKLY=1）再加财报、指数成分历史、股池复核和因子评估。
+#
+#   scripts/daily_update.sh                # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
+#   scripts/daily_update.sh 2026-12-15     # 指定目标日
+#   WEEKLY=1 scripts/daily_update.sh       # 强制跑周度步骤
+#
+# 每一步失败只记录，不中断后面的步骤；同一目标日已经完整跑完会直接退出（FORCE=1 重跑）。
+# 日志：data/logs/daily-<目标日>.log；结果摘要：data/logs/status-<目标日>.json
+
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+export PYTHONPATH="/root/quant/pylib:$ROOT"
+export PYTHONWARNINGS=ignore
+# 代理地址属于内网配置，不入库：写在 data/proxy.env（data/ 不入 git），例如
+#   export http_proxy=http://<代理主机>:<端口>
+#   export https_proxy=$http_proxy
+if [[ -f data/proxy.env ]]; then
+    source data/proxy.env
+fi
+PY=python3
+DB=data/market.db
+mkdir -p data/logs
+
+# 同一时间只允许一个更新在跑（SQLite 只能有一个写入者）
+exec 9>"data/logs/daily_update.lock"
+if ! flock -n 9; then
+    echo "另一个 daily_update 正在运行，退出" >&2
+    exit 3
+fi
+
+TARGET="${1:-$($PY - <<'EOF'
+import sqlite3
+from datetime import datetime
+from q_platform.data.reference import SHANGHAI, trading_days
+now = datetime.now(SHANGHAI)
+today, clock = now.date().isoformat(), now.strftime("%H:%M")
+days = [d for d in trading_days(sqlite3.connect("file:data/market.db?mode=ro", uri=True))
+        if d < today or (d == today and clock >= "15:30")]
+print(days[-1])
+EOF
+)}"
+if [[ ! "$TARGET" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    echo "无法确定目标交易日: $TARGET" >&2
+    exit 1
+fi
+LOG="data/logs/daily-$TARGET.log"
+STATUS="data/logs/status-$TARGET.json"
+if [[ -f "$STATUS" && "${FORCE:-0}" != "1" ]] && grep -q '"complete": true' "$STATUS"; then
+    echo "$TARGET 已经更新过（$STATUS），FORCE=1 可重跑"
+    exit 0
+fi
+WEEKDAY=$(date -d "$TARGET" +%u)
+WEEKLY="${WEEKLY:-$([[ "$WEEKDAY" == 5 ]] && echo 1 || echo 0)}"
+
+now() { date -u -d '+8 hour' '+%F %T'; }   # 上海时间（服务器没有时区数据，不能用 TZ=Asia/Shanghai）
+
+declare -A RESULT
+STEPS=()
+step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码
+    local name="$1"; shift
+    STEPS+=("$name")
+    local t0=$(date +%s)
+    echo "[$(now)] ▶ $name" | tee -a "$LOG"
+    "$@" >>"$LOG" 2>&1
+    local code=$?
+    RESULT[$name]="$code $(( $(date +%s) - t0 ))"
+    echo "[$(now)] ◀ $name 退出码 $code，用时 $(( $(date +%s) - t0 ))s" | tee -a "$LOG"
+    return 0
+}
+
+echo "== 每日更新 目标日 $TARGET（周度步骤: $WEEKLY）" | tee -a "$LOG"
+
+# 1. 证券名单（只在全部校验通过后才替换 CSV；失败时沿用上一份）
+step universe $PY scripts/refresh_stock_universe.py --output data/stocks_current.csv
+
+# 2. 行情、复权因子、估值（周五加财报）：每只证券从库里最后一天之后续采；50 次/分钟限速
+FIN=(); [[ "$WEEKLY" == 1 ]] && FIN=(--financial-refresh)
+step market $PY -m q_platform.data.backfill --db "$DB" --universe data/stocks_current.csv \
+    --incremental --end "$TARGET" --workers 12 --passes 3 "${FIN[@]}"
+
+# 2b. 宽基指数日线（每个指数一次请求取全部历史，整段替换）
+step index $PY -m q_platform.data.index_bars --db "$DB" --end "$TARGET"
+
+# 3. 当天 ST 名单（含北交所）与中证指数成分快照
+step snapshot $PY -m q_platform.data.reference --db "$DB" snapshot
+
+# 4. baostock：逐日 ST、新退市股票；指数成分历史每次都要从头抽样，只在周度步骤里跑
+NOIDX=(); [[ "$WEEKLY" != 1 ]] && NOIDX=(--no-index)
+step baostock $PY -m q_platform.data.reference --db "$DB" history --end "$TARGET" "${NOIDX[@]}"
+
+# 5. 清洗（增量：只重算原始数据有变化的证券）
+step clean $PY -m q_platform.clean build
+step report bash -c "$PY -m q_platform.clean report > data/logs/clean_report-$TARGET.txt"
+
+# 6. 周度：股池复核、因子评估
+if [[ "$WEEKLY" == 1 ]]; then
+    step pool bash -c "$PY check_pool.py > data/logs/pool_check-$TARGET.txt"
+    step factors $PY -m q_platform.factors eval --start 2015-01-01 --freq W \
+        --out "data/logs/factor_report-$TARGET.md" --checkpoint ""
+fi
+
+# 结果摘要
+$PY - "$TARGET" "$STATUS" "$WEEKLY" "$(for s in "${STEPS[@]}"; do echo "$s ${RESULT[$s]}"; done)" <<'EOF' | tee -a "$LOG"
+import json, sqlite3, sys
+from datetime import datetime
+from q_platform.data.reference import SHANGHAI
+target, path, weekly, lines = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+steps = {}
+for line in lines.strip().splitlines():
+    name, code, seconds = line.split()
+    steps[name] = {"exit": int(code), "seconds": int(seconds)}
+raw = sqlite3.connect("file:data/market.db?mode=ro", uri=True)
+jobs = dict(raw.execute("SELECT status, COUNT(*) FROM backfill_jobs WHERE target = ? GROUP BY status", (target,)).fetchall())
+stocks_at_target = raw.execute(
+    "SELECT COUNT(*) FROM daily_bars b JOIN instruments i USING (symbol) WHERE i.asset_type = 'stock' AND b.trade_date = ?",
+    (target,)).fetchone()[0]
+clean = sqlite3.connect("file:data/clean.db?mode=ro", uri=True)
+clean_last = clean.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
+# 退出码 2 = 部分失败（少数证券或指数没取到，停牌、新股、网络抖动等），记下来但不算整体失败
+ok = all(s["exit"] in (0, 2) for s in steps.values())
+status = {
+    "target": target, "finished_at": datetime.now(SHANGHAI).isoformat(timespec="seconds"), "weekly": weekly,
+    "steps": steps, "partial": [name for name, s in steps.items() if s["exit"] == 2], "backfill_jobs": jobs, "stocks_with_bar_on_target": stocks_at_target,
+    "clean_last_date": clean_last, "complete": ok and clean_last == target,
+}
+with open(path, "w") as f:
+    json.dump(status, f, ensure_ascii=False, indent=2)
+print(json.dumps(status, ensure_ascii=False, indent=2))
+EOF

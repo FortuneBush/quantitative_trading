@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,11 @@ FLAG_NO_FLOAT = 16     # 缺少流通股本，流通市值和换手率为空
 # 复权因子来源
 FACTOR_SOURCE, FACTOR_FILLED, FACTOR_ASSUMED, FACTOR_ESTIMATED = 0, 1, 2, 3
 
+# 风险警示（ST）状态来源
+ST_SOURCE = 0      # 时点数据（原始库 st_periods 表，在 st_coverage 覆盖的日期内）
+ST_INFERRED = 1    # 由 5% 涨跌停行为推断，只用当天及以前的数据
+ST_UNKNOWN = 2     # 没有任何依据，按"不是 ST"处理
+
 DERIVED_COLUMNS = (
     "symbol", "trade_date",
     "adj_factor",    # 后复权因子（已校验 / 补齐）；后复权价 = 不复权价 × adj_factor
@@ -38,7 +43,8 @@ DERIVED_COLUMNS = (
     "up_limit", "down_limit",   # 涨停价、跌停价
     "limit_state",   # 收盘 1 涨停 / -1 跌停 / 0 未触及；无涨跌幅限制时为空
     "one_word",      # 一字板：全天只有一个价格且封在涨跌停上（买不进或卖不出）
-    "st_like",       # 推断的风险警示状态：5% 涨跌幅时期按涨跌停行为识别，之后按当前证券简称；不是官方历史名单
+    "st_like",       # 当天收盘后已知的风险警示状态（1 = ST/*ST），只用当天及以前的信息；来源见 st_src
+    "st_src",        # 0 时点数据 1 由涨跌停行为推断 2 未知（按非 ST 处理）
     "float_share",   # 流通股本（除权日已对齐）
     "float_mv",      # 流通市值（元）= 收盘价 × 流通股本
     "turnover",      # 换手率（小数）= 成交量 / 流通股本
@@ -55,8 +61,30 @@ def _issue(symbol: str, check: str, severity: str, detail: str, trade_date: Opti
             "severity": severity, "detail": detail}
 
 
-def _rolling_sum(values: np.ndarray, window: int, center: bool) -> np.ndarray:
-    return pd.Series(values.astype("float64")).rolling(window, min_periods=1, center=center).sum().to_numpy()
+def _trailing_sum(values: np.ndarray, window: int) -> np.ndarray:
+    """截至每一行（含当行）最近 window 行的和。只向后看，不会用到之后的数据。"""
+
+    return pd.Series(values.astype("float64")).rolling(window, min_periods=1).sum().to_numpy()
+
+
+def st_status(dates: np.ndarray, inferred: np.ndarray, inferable: np.ndarray,
+              periods: Sequence[Tuple[str, str]] = (), coverage: Sequence[Tuple[str, str]] = ()) -> Tuple[np.ndarray, np.ndarray]:
+    """合成每个成交日的 ST 状态和来源。优先级：时点数据 > 推断 > 未知。
+
+    periods:  ST 区间 [(start, end)]，两端都含；end 为空表示至今。
+    coverage: 时点数据覆盖的区间 [(start, end)]；覆盖范围内、又不在任何 ST 区间里的日子才算"确认不是 ST"。
+    """
+
+    st = np.where(inferable, inferred, 0).astype("int64")
+    src = np.where(inferable, ST_INFERRED, ST_UNKNOWN).astype("int64")
+    for start, end in coverage:
+        mask = (dates >= start) & (dates <= (end or "9999-12-31"))
+        st[mask] = 0
+        src[mask] = ST_SOURCE
+    for start, end in periods:
+        mask = (dates >= start) & (dates <= (end or "9999-12-31")) & (src == ST_SOURCE)
+        st[mask] = 1
+    return st, src
 
 
 def align_float_share(shares: np.ndarray, factor: np.ndarray) -> Tuple[np.ndarray, int]:
@@ -99,7 +127,8 @@ def derive_daily(
     asset_type: str,
     list_date: Optional[str],
     calendar_index: Mapping[str, int],
-    is_st_now: bool = False,
+    st_periods: Sequence[Tuple[str, str]] = (),
+    st_coverage: Sequence[Tuple[str, str]] = (),
 ) -> Tuple[pd.DataFrame, List[Dict[str, Any]]]:
     """清洗一只证券的日线。
 
@@ -107,8 +136,8 @@ def derive_daily(
           hfq_factor``，按日期升序。``hfq_factor`` 允许为空。
     list_date: ISO 日期或空。
     calendar_index: 交易日 -> 序号，用来计算停牌天数。
-    is_st_now: 证券当前简称是否带 ST。主板 ST 的涨跌幅放宽到 10% 之后（rules.ST_LIMIT_END），
-               风险警示状态无法再从涨跌停行为推断，这段时间的 st_like 直接取它。
+    st_periods / st_coverage: 原始库里的时点 ST 数据（见 st_status）。没有时点数据的日子，
+               主板在 5% 涨跌幅时期（rules.ST_LIMIT_END 之前）按涨跌停行为推断，其余记为未知。
     返回（派生表, 质量问题列表）。
     """
 
@@ -251,6 +280,7 @@ def derive_daily(
     limit_state = np.full(n, np.nan)
     one_word = np.zeros(n, dtype="int64")
     st_like = np.zeros(n, dtype="int64")
+    st_src = np.full(n, ST_UNKNOWN, dtype="int64")
     jump = overshoot = np.zeros(n, dtype=bool)
     if is_stock:
         base = rules.round_price(pre_close)
@@ -258,7 +288,9 @@ def derive_daily(
         with np.errstate(invalid="ignore", divide="ignore"):
             tick_tol = _CENT / base
             abs_ret = np.abs(ret)
-            st_era = dates < rules.ST_LIMIT_END          # ST 仍适用 5% 涨跌幅的时期
+            st_era = dates < rules.ST_LIMIT_END          # 主板 ST 仍适用 5% 涨跌幅的时期
+            inferred = np.zeros(n, dtype="int64")
+            inferable = np.zeros(n, dtype=bool)
             if board in (rules.SH_MAIN, rules.SZ_MAIN) and st_era.any():
                 m = int(st_era.sum())                    # 日期升序，前 m 行属于 5% 时期
                 up5, down5 = rules.limit_prices(base[:m], rules.ST_LIMIT)
@@ -266,11 +298,14 @@ def derive_daily(
                        ((np.abs(close[:m] - down5) < _CENT) & (low[:m] >= close[:m] - _CENT))
                 hit5 &= np.isfinite(base[:m]) & ~ipo_window[:m]
                 exceed5 = np.isfinite(abs_ret[:m]) & (abs_ret[:m] > rules.ST_LIMIT + tick_tol[:m] + 1e-4)
-                # 风险警示股的特征：一段时间内涨跌幅从不超过 5%，且多次恰好封在 5% 的价位上。
-                regime = (_rolling_sum(exceed5, 21, True) == 0) & (_rolling_sum(hit5, 121, True) >= 2)
-                st_like[:m] = regime.astype("int64")
-            limit_pct = np.where((st_like == 1) & st_era, rules.ST_LIMIT, board_pct)
-            st_like[~st_era] = int(bool(is_st_now))
+                # 风险警示股的特征：最近一段时间涨跌幅从不超过 5%，且多次恰好封在 5% 的价位上。
+                # 窗口只向后看：某天的判断不能依赖之后的走势，否则股池会带上未来信息。
+                regime = (_trailing_sum(exceed5, 21) == 0) & (_trailing_sum(hit5, 121) >= 2)
+                inferred[:m] = regime.astype("int64")
+                inferable[:m] = True
+            st_like, st_src = st_status(dates, inferred, inferable, st_periods, st_coverage)
+            limit_pct = np.where((st_like == 1) & st_era & (board in (rules.SH_MAIN, rules.SZ_MAIN)),
+                                 rules.ST_LIMIT, board_pct)
             limit_pct[ipo_window | ~np.isfinite(base)] = np.nan
             up_limit, down_limit = rules.limit_prices(base, limit_pct)
             has_limit = np.isfinite(limit_pct)
@@ -325,7 +360,7 @@ def derive_daily(
         "pre_close": np.round(pre_close, 4), "ret": ret, "gap_days": gap,
         "days_listed": days_listed, "limit_pct": limit_pct,
         "up_limit": up_limit, "down_limit": down_limit,
-        "limit_state": limit_state, "one_word": one_word, "st_like": st_like,
+        "limit_state": limit_state, "one_word": one_word, "st_like": st_like, "st_src": st_src,
         "float_share": float_share, "float_mv": float_mv, "turnover": turnover,
         "flag": flag,
     }, columns=list(DERIVED_COLUMNS))

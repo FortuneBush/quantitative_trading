@@ -95,7 +95,7 @@ python -m q_platform.clean build --full                    # 清空后全量重�
 python -m q_platform.clean report                          # 质量报告
 ```
 
-每日流程：采集（backfill）→ `disclosure` → `clean build`。清洗只读原始库，可以在采集结束后任何时候运行。
+更新流程：采集（backfill）→ `index_bars` → `reference snapshot` → `reference history` → `clean build`，`scripts/daily_update.sh [目标日]` 把这些串起来（需要时手动运行，见下文“数据更新”）。清洗只读原始库，可以在采集结束后任何时候运行。
 
 ### 复权口径
 
@@ -122,7 +122,7 @@ python -m q_platform.clean report                          # 质量报告
 | `days_listed` | 上市以来的自然日数，用来剔除次新股 |
 | `limit_pct`, `up_limit`, `down_limit` | 当日涨跌幅比例和涨跌停价；新股无涨跌幅限制期间为空 |
 | `limit_state`, `one_word` | 收盘涨停 1 / 跌停 -1；一字板（全天一个价且封板，买不进或卖不出） |
-| `st_like` | 推断的风险警示状态（见"已知缺口"） |
+| `st_like`, `st_src` | 当天收盘后已知的风险警示状态，只用当天及以前的信息；来源 0 时点记录（`st_periods`）、1 按 5% 涨跌停行为推断、2 未知（按非 ST 处理） |
 | `float_share`, `float_mv`, `turnover` | 流通股本（已对齐到除权日）、流通市值（元）、换手率（小数） |
 | `total_share`, `total_mv`, `mv_src` | 由估值样本重建的总股本、总市值（元）；0 当日有样本、1 沿用最近样本的股本 |
 | `flag` | 行级质量标记（按位）：1 开高低收矛盾、2 成交均价不在价格区间内、4 涨跌幅超限且无法解释、8 复权因子非原值、16 缺流通股本 |
@@ -155,10 +155,124 @@ with CleanData("data/clean.db") as data:
 
 这些问题清洗阶段无法消除，回测时要心里有数：
 
-- **幸存者偏差**：证券列表只有当前在市的股票，没有任何退市股。回测会高估收益，对小市值、低价、反转类策略影响最大。需要补充退市股票的历史行情。
+- **退市股票没有估值**：`reference history` 已从 baostock 补入 2010 年以来退市股票的行情、复权因子和 ST，但没有总市值，市值因子里它们缺席，仍有少量幸存者偏差。
 - **财报数值是最新版本**：`avail_date` 保证了"什么时候能看到"是对的，但数值本身可能是事后重述过的（`restated = 1`）。原始表没有保留历史版本。
-- **没有历史 ST 名单**：`st_like` 是推断值。2026-07-06 之前，主板 ST 股适用 5% 涨跌幅，按"一段时间内涨跌幅不超过 5% 且多次封在 5% 价位"识别（对照当前 ST 名单，召回约 88%）；从 2026-07-06 起主板 ST 的涨跌幅放宽到 10%，无法再从行情推断，改用证券的**当前**简称是否带 ST。创业板、科创板、北交所的 ST 在 2026-07-06 之前无法识别。
+- **历史 ST 名单不完整**：有时点记录（`st_periods`）的日子用记录；没有的日子，2026-07-06 之前的主板股票按"最近 20 个交易日涨跌幅没超过 5%、最近 120 个交易日至少两次封在 5% 价位"推断（只看过去，新被 ST 的股票要等第二次封板才能识别）；其余记为未知、按非 ST 处理。2026-07-06 起主板 ST 的涨跌幅放宽到 10%，这个日期是从行情里观察到的。用 `reference history`（baostock）可以补齐 2010 年以来的逐日 ST 记录；baostock 不覆盖北交所，北交所只能靠 `snapshot` 逐日积累。
 - **总市值在 2018 年以前靠约 15 天一次的样本重建**：送转股已对齐到除权日，但增发会滞后到下一个样本日才体现。
 - **ETF 没有复权因子**：份额折算按价格跳变估算（折算当日收益率置空），现金分红未计入。
 - **北交所股票没有流通股本**，流通市值和换手率为空。
-- **没有行业分类和指数行情**。
+- **没有行业分类**，无法做行业中性化。
+
+## 指数日线
+
+回测的业绩基准、择时的参照，写在原始库的 `index_bars` 表（`q_platform/data/index_bars.py`）：
+
+```bash
+python -m q_platform.data.index_bars                       # 上证指数、上证50、沪深300、中证500/1000/2000、中证全指、科创50、深证成指、创业板指、北证50
+python -m q_platform.data.index_bars --codes 000300,000905
+```
+
+- 来源依次尝试中证指数官网（有成交额）和新浪（没有成交额）；两者的收盘点位逐日核对过一致。深证、北证系列只有新浪。
+- 每次每个指数整段重取、按交易日历过滤后整段替换；不复权点位，成交量 = 股，成交额 = 元，缺的字段为空。
+- 只保留交易日历里的日子，所以从 2010-01-04 开始。中证 1000（2014-10-17 发布）、中证 2000（2023-08-11 发布）等指数在发布日之前的点位是指数公司的回算值（`INDEXES` 里记了各指数的发布日）。
+- 中证指数官网经代理偶尔超时：请求在 HTTP 层统一加了超时（`transport.limited_http`），失败自动重试。
+- 读取：`index_bars.load_close(conn, "000300", start, end)` 返回 `{日期: 收盘}`。
+
+## 时点参考数据
+
+构建股池需要知道"某一天市场上的事实"，这些写在原始库的几张表里（`q_platform/data/reference.py`）：
+
+```bash
+python -m q_platform.data.reference snapshot     # 记录当天的 ST 名单和上证50/沪深300/中证500/中证1000 成分股
+python -m q_platform.data.reference delisted     # 沪深交易所的终止上市名单
+python -m q_platform.data.reference history      # 用 baostock 补齐 2010 年以来的逐日 ST、上证50/沪深300/中证500 成分（pip install baostock）
+```
+
+| 表 | 内容 |
+| --- | --- |
+| `st_periods` / `st_coverage` | 处于 ST 的区间 / 该来源确实检查过的区间。覆盖范围内不在 ST 区间里才算"确认不是 ST"，覆盖范围外是"未知" |
+| `index_snapshots` / `index_coverage` | 自某日起生效的整份成分名单 / 名单可信的区间 |
+| `security_list` | 证券名单，包括已退市的（用来衡量幸存者偏差） |
+
+`snapshot` 每天只能记录"今天"，历史靠逐日积累；所以应当每个交易日收盘后运行一次。中间漏掉的日子不会被假定为不变，而是记为没有数据。
+
+## 股池
+
+股池是某一天、某个策略下允许参与打分、排序和买卖的股票集合。**t 日的股池只用 t 日收盘时已经知道的信息**：
+
+- ST 用 t 日当时的状态，不拿今天的 ST 名单剔除过去的股票；
+- t 日停牌的股票不进股池（t+1 日能不能成交，是回测撮合的事）；
+- 指数股池用 t 日当时有效的成分名单；**没有那一天的时点名单就报错，不会用当前名单代替**；
+- 排序（如换手率前 1000）只用截至 t 日的回看窗口；
+- 中证 1000 近似按编制规则、只用定期调整的数据截止日之前的数据计算。
+
+```bash
+python -m q_platform.universe show                                        # 最新交易日的全 A 股池
+python -m q_platform.universe show --base 000300 --date 2026-12-11        # 沪深 300
+python -m q_platform.universe show --rank-by turnover --top 1000          # 20 日均换手率前 1000
+python -m q_platform.universe export --base csi1000_proxy --start 2015-01-01 --end 2026-12-11 --freq W --out pool.csv
+python -m q_platform.universe survivorship                                # 每年缺了多少后来退市的股票
+```
+
+```python
+from q_platform.universe import PoolData, PoolSpec, build_pool, rebalance_dates
+
+with PoolData("data/clean.db") as data:
+    dates = rebalance_dates(data.calendar, "2020-01-01", "2024-12-31", "W")       # 每周最后一个交易日
+    pool = build_pool(data, PoolSpec(rank_by="turnover", top=1000), dates)
+    pool.members        # trade_date, symbol, score
+    pool.diagnostics    # 每个日期：基础池多少只、停牌/ST/次新/质量问题/排序各剔除多少、最终多少
+    pool.notes          # 需要留意的问题（ST 状态未知比例、幸存者偏差等）
+```
+
+| 参数 | 含义 | 默认 |
+| --- | --- | --- |
+| `base` | `all` 全 A；`000016` / `000300` / `000905` / `000852`（需要时点成分）；`csi1000_proxy` 中证 1000 近似 | `all` |
+| `rank_by`, `window`, `top`, `ascending` | 按回看 `window` 日均 `turnover` / `amount` / `float_mv` / `total_mv` 排序，取前 `top` 只 | 不排序 |
+| `exclude_st` | 剔除当天处于风险警示的股票 | 是 |
+| `min_days_listed` | 上市满多少自然日 | 60 |
+| `boards` | 只保留某些板块：`SH_MAIN` `SZ_MAIN` `CHINEXT` `STAR` `BJ` | 全部 |
+| `exclude_flagged`, `min_price` | 剔除当天行情有质量问题的、股价过低的 | 是 / 不限 |
+
+指数的时点成分：上证50、沪深300、中证500 用 `reference history`（baostock）可以补到 2010 年；中证 1000 没有免费的历史成分，回测用 `csi1000_proxy`，之后靠 `snapshot` 逐日积累真实名单。
+
+## 因子与信号
+
+`q_platform/factors` 是量价因子库和单因子评估工具，面向日频 / 周频调仓。
+
+```bash
+python -m q_platform.factors list                                   # 因子清单
+python -m q_platform.factors eval --start 2015-01-01 --freq W       # 全 A 股池、每周调仓，报告写到 data/factor_report.md
+python -m q_platform.factors eval --base csi1000_proxy --neutralize --factors mom_5,mom_20,turn_20
+```
+
+**时间约定**：t 日收盘后算出因子和股池 → t+1 日开盘买入 → 持有 horizon 个交易日后开盘卖出（后复权价）。t+1 日停牌或以涨停价开盘的股票买不进，不参与当期评估；不剔除它们，动量类因子会被明显高估。因子第 t 行只用第 t 行及以前的数据，测试里逐个因子验证过"改动 t 日之后的数据不影响 t 日的因子值"。
+
+| 类别 | 因子 |
+| --- | --- |
+| 动量 / 反转 | `mom_5` `mom_20` `mom_60` `mom_120`（N 日涨幅）、`mom_250_20`（12-1 动量）、`radj_mom_60`（风险调整动量） |
+| 趋势 | `ma_dev_20` `ma_dev_60`（偏离均线）、`ma_trend_20_60`（均线差）、`high_250`（距一年高点） |
+| 波动 | `vol_20`（波动率）、`max_ret_20`（最大单日涨幅） |
+| 流动性 | `turn_20`（换手率）、`turn_ratio_5_60`（换手异动）、`amihud_20`（非流动性） |
+| 规模 | `size`（对数总市值） |
+
+因子按字面定义、不预设方向：IC 为正是动量型（越大越好），为负是反转型（越小越好）。
+
+**报告内容**：IC 均值、ICIR、t 值、五分组收益与单调性、多空与多头超额年化、多头换手，以及分年度 IC 和分市场状态 IC（等权全 A 指数在 60 日均线上 / 下）。后者用来检验"动量适合上行市、反转适合下行市"。另有两个择时信号的下一期收益统计：指数趋势、市场宽度。
+
+不含交易成本。个人账户来回一次约 0.1%~0.2%，换手高的因子要从多头超额里扣掉。
+
+## 数据更新（8x-5090 服务器）
+
+重计算和数据更新都在服务器上做，本机只看结果。服务器访问外网要走代理（`http_proxy` / `https_proxy`，脚本从不入库的 `data/proxy.env` 读取），
+baostock 用原始 TCP 连接、不认代理变量，`reference.route_baostock_via_proxy()` 会让它走 HTTP CONNECT 隧道。
+
+```bash
+scripts/daily_update.sh                 # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
+scripts/daily_update.sh 2026-12-15      # 指定目标日；FORCE=1 重跑；WEEKLY=1 强制跑周度步骤
+```
+
+步骤：股票名单 → 行情 / 复权因子 / 估值（backfill 增量）→ 指数日线 → 当天 ST 名单与指数成分快照 → baostock 逐日 ST
+→ 增量清洗与质量报告；周五另加财报刷新、指数成分历史、股池复核和因子评估。每一步失败只记录、不中断后续步骤。
+日志和结果摘要在 `data/logs/`（`status-<目标日>.json` 里有每一步的退出码和用时，退出码 2 表示部分失败）。
+backfill 全局限速每分钟 50 次请求，补一个交易日约 1.85 万个任务，需要 10 小时以上。

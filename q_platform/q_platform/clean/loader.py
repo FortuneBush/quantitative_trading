@@ -171,7 +171,7 @@ class CleanData:
         """常用的股票池过滤。停牌日本来就不在表里，不需要额外处理。
 
         min_days_listed:   上市不满这么多自然日的次新股不要（新股行情不具代表性）。
-        exclude_st:        去掉推断为风险警示的股票（st_like）。
+        exclude_st:        去掉当天处于风险警示的股票（st_like，只用当天及以前的信息）。
         exclude_one_word:  去掉当日一字涨跌停的股票（买不进或卖不出）。
         exclude_flagged:   去掉价格 / 成交数据有质量标记的行。
         """
