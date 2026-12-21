@@ -18,8 +18,10 @@ STEP = {"D": 1, "W": 5, "M": 20}
 
 # 默认股池：沪深主板、创业板、科创板，不含北交所。北交所开户门槛高（50 万资产 + 2 年经验）、
 # 没有时点 ST 记录、成交稀少且早期数据异常多；放进来时小市值类策略的收益几乎全部来自北交所，不可信。
+# 收盘价低于 2 元的不要：连续 20 个交易日收盘低于 1 元会被强制退市（面值退市），
+# 反转、低波类因子偏爱这类股票，而回测对退市股按最后收盘价了结，会低估这个风险。
 NO_BJ = (rules.SH_MAIN, rules.SZ_MAIN, rules.CHINEXT, rules.STAR)
-DEFAULT_POOL = PoolSpec(min_days_listed=120, boards=NO_BJ)
+DEFAULT_POOL = PoolSpec(min_days_listed=120, boards=NO_BJ, min_price=2.0)
 
 
 @dataclass(frozen=True)

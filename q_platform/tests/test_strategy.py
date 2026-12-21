@@ -217,3 +217,4 @@ def test_builtin_pools_exclude_beijing_exchange():
 
     for spec in STRATEGIES.values():
         assert spec.pool.boards and rules.BJ not in spec.pool.boards, spec.name
+        assert spec.pool.min_price and spec.pool.min_price >= 2.0, spec.name
