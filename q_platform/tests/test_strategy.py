@@ -1,0 +1,219 @@
+"""策略层测试：内存里构造的行情，不依赖数据库、不访问网络。"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from q_platform.factors import MarketData
+from q_platform.strategy import metrics
+from q_platform.strategy.backtest import BacktestConfig, run_backtest
+from q_platform.strategy.cost import ZERO_COST, CostModel
+from q_platform.strategy.library import STRATEGIES, StrategySpec
+from q_platform.strategy.signals import centered_rank, composite
+from q_platform.universe.pool import Panel
+from tests.test_factors import make_panel
+
+
+def market(returns, present=None, opens=None, down=None):
+    panel = make_panel(returns, present=present)
+    values = dict(panel.values)
+    close = values["close"].astype("float64")
+    prev = np.vstack([np.full((1, close.shape[1]), 10.0), pd.DataFrame(close).ffill().to_numpy()[:-1]])
+    values["down_limit"] = np.round(prev * 0.9, 2).astype("float32")
+    if opens is not None:
+        values["open"] = np.where(np.isnan(opens), values["open"], opens).astype("float32")
+    if down is not None:
+        values["down_limit"] = np.where(np.isnan(down), values["down_limit"], down).astype("float32")
+    return MarketData(Panel(panel.dates, panel.symbols, values, panel.present))
+
+
+def exact(**kw):
+    base = dict(hold_days=3, tranches=1, top_n=1, max_pick_ratio=1.0, capital=100_000.0, cost=ZERO_COST, lot_size=1)
+    base.update(kw)
+    return BacktestConfig(**base)
+
+
+def all_pool(m):
+    return np.ones(m.present.shape, dtype=bool)
+
+
+def test_buys_next_open_sells_after_hold_days_and_keeps_cash_identity():
+    returns = np.zeros((20, 3))
+    returns[:, 0] = 0.01
+    m = market(returns)
+    score = np.zeros(m.present.shape)
+    score[:, 0] = 1.0                                     # 永远选第 0 只
+    res = run_backtest(m, score, all_pool(m), [5], exact(hold_days=3))
+    t = res.trades
+    buy, sell = t[t.side == "buy"].iloc[0], t[t.side == "sell"].iloc[0]
+    assert buy.date == m.dates[6] and sell.date == m.dates[9]              # t+1 开盘买，持有 3 天后开盘卖
+    assert buy.price == pytest.approx(m.open[6, 0]) and sell.price == pytest.approx(m.open[9, 0])
+    shares = int(100_000 // m.open[6, 0])
+    final = 100_000 + shares * (float(m.open[9, 0]) - float(m.open[6, 0]))
+    assert res.daily["nav"].iloc[-1] == pytest.approx(final, rel=1e-6)
+    d = res.daily
+    assert np.allclose(d["nav"], d["cash"] + d["holdings"])                 # 现金 + 持仓 = 净值
+    assert (d.loc[m.dates[:6], "holdings"] == 0).all()                      # 信号日之前不持仓
+
+
+def test_limit_up_open_is_not_bought_and_limit_down_open_delays_sale():
+    returns = np.zeros((20, 2))
+    opens = np.full(returns.shape, np.nan)
+    m0 = market(returns)
+    opens[6, 0] = m0.up_limit[6, 0]                       # 第 6 天第 0 只一字涨停开盘
+    m = market(returns, opens=opens)
+    score = np.tile([2.0, 1.0], (20, 1))
+    res = run_backtest(m, score, all_pool(m), [5], exact(top_n=1))
+    assert res.trades.empty and "买不进" in res.notes[0]
+
+    down = np.full(returns.shape, np.nan)
+    down[9, 0] = 100.0                                    # 到期日开盘低于跌停价 → 卖不出
+    m = market(returns, down=down)
+    res = run_backtest(m, score, all_pool(m), [5], exact(top_n=1, hold_days=3))
+    sells = res.trades[res.trades.side == "sell"]
+    assert list(sells.date) == [m.dates[10]] and any("顺延" in n for n in res.notes)
+
+
+def test_half_rolling_uses_half_of_nav_per_tranche():
+    returns = np.zeros((30, 10))
+    m = market(returns)
+    score = np.tile(np.arange(10, 0, -1, dtype=float), (30, 1))
+    res = run_backtest(m, score, all_pool(m), list(range(30)), exact(hold_days=2, tranches=2, top_n=2))
+    buys = res.trades[res.trades.side == "buy"].groupby("date")["amount"].sum()
+    assert buys.iloc[0] == pytest.approx(50_000, rel=1e-3)              # 第一笔半仓
+    assert res.daily["exposure"].iloc[3:].min() > 0.99                    # 两笔交替后接近满仓
+
+
+def test_pick_count_is_capped_at_share_of_pool():
+    returns = np.zeros((15, 10))
+    m = market(returns)
+    score = np.tile(np.arange(10, dtype=float), (15, 1))
+    res = run_backtest(m, score, all_pool(m), [5], exact(top_n=50, max_pick_ratio=0.2))
+    assert res.signals["picked"].iloc[0] == 2                             # 10 只的 20%
+
+
+def test_delisted_position_is_closed_at_last_price():
+    returns = np.zeros((20, 2))
+    present = np.ones(returns.shape, dtype=bool)
+    present[8:, 0] = False                                # 第 0 只第 8 天起再无成交
+    m = market(returns, present=present)
+    score = np.tile([2.0, 1.0], (20, 1))
+    res = run_backtest(m, score, all_pool(m), [5], exact(hold_days=5))
+    assert "delisted" in set(res.trades.side) and any("退市" in n for n in res.notes)
+
+
+def test_backtest_does_not_peek_at_future_rows():
+    rng = np.random.default_rng(3)
+    returns = rng.normal(0, 0.02, (120, 30))
+    changed = returns.copy()
+    cut = 80
+    changed[cut + 1:] = rng.normal(0.03, 0.1, changed[cut + 1:].shape)
+    rows = list(range(60, 118, 5))
+    navs = []
+    for r in (returns, changed):
+        m = market(r)
+        comp = composite(m, (("mom_20", -1), ("vol_20", -1)), all_pool(m), rows)
+        res = run_backtest(m, comp.score, all_pool(m), rows, exact(top_n=5, hold_days=5, cost=CostModel()))
+        navs.append(res.daily["nav"])
+    pd.testing.assert_series_equal(navs[0].iloc[: cut + 1], navs[1].iloc[: cut + 1])
+
+
+def test_ic_weights_only_use_realized_returns():
+    rng = np.random.default_rng(5)
+    returns = rng.normal(0, 0.02, (200, 60))
+    rows = list(range(30, 195, 5))
+    m = market(returns)
+    base = composite(m, (("mom_5", 1), ("vol_20", 1)), all_pool(m), rows, weighting="ic", horizon=5, min_history=5)
+    cut = 150
+    changed = returns.copy()
+    changed[cut + 1:] = -changed[cut + 1:] * 3
+    other = composite(market(changed), (("mom_5", 1), ("vol_20", 1)), all_pool(m), rows, weighting="ic", horizon=5,
+                      min_history=5)
+    upto = [m.dates[r] for r in rows if r <= cut]
+    pd.testing.assert_frame_equal(base.weights.loc[upto], other.weights.loc[upto])
+    assert base.weights.iloc[:5].isna().all().all() and base.notes          # 历史不足时不出信号
+
+
+def test_centered_rank_and_fixed_direction():
+    values = np.array([1.0, 2.0, 3.0, np.nan])
+    r = centered_rank(values, np.array([True, True, True, True]))
+    assert r[0] < r[1] < r[2] and np.isnan(r[3]) and abs(np.nansum(r)) < 1e-12
+    returns = np.zeros((40, 5))
+    returns[:, 0] = 0.02
+    m = market(returns)
+    comp = composite(m, (("mom_20", -1),), all_pool(m), [35])
+    assert np.nanargmin(comp.score[35]) == 0                              # 涨得最多的分数最低（反转）
+
+
+def test_cost_model_min_commission_and_stamp_duty_cut():
+    c = CostModel()
+    assert c.buy_cost(10_000) == pytest.approx(5.0 + 0.1)                 # 万 2.5 = 2.5 元 < 最低 5 元
+    assert c.sell_cost(100_000, "2023-08-25") == pytest.approx(25 + 100 + 1)
+    assert c.sell_cost(100_000, "2023-08-28") == pytest.approx(25 + 50 + 1)
+
+
+def test_metrics_basic():
+    r = pd.Series([0.01, -0.02, 0.0, 0.03], index=["2024-01-02", "2024-01-03", "2025-01-02", "2025-01-03"])
+    p = metrics.performance(r)
+    assert p["total_return"] == pytest.approx(1.01 * 0.98 * 1.0 * 1.03 - 1)
+    assert p["max_drawdown"] == pytest.approx(-0.02)
+    y = metrics.yearly(r, pd.DataFrame({"b": [0.0, 0.0, 0.01, 0.0]}, index=r.index))
+    assert y.loc["2024", "strategy"] == pytest.approx(1.01 * 0.98 - 1) and y.loc["2025", "excess"] == pytest.approx(0.02)
+
+
+def test_builtin_strategies_are_consistent():
+    from q_platform.factors import FACTORS
+
+    for spec in STRATEGIES.values():
+        assert all(name in FACTORS for name, _ in spec.factors), spec.name
+        assert spec.describe()
+    assert STRATEGIES["half_roll_d"].tranches == 2                       # 每天出信号、持有 2 天 = 半仓滚动
+    assert STRATEGIES["reversal_w"].tranches == 1
+
+
+def test_still_selected_stock_is_carried_without_trading():
+    returns = np.zeros((30, 3))
+    m = market(returns)
+    score = np.tile([3.0, 2.0, 1.0], (30, 1))             # 每次都选同样的两只
+    res = run_backtest(m, score, all_pool(m), [5, 10, 15], exact(top_n=2, hold_days=5))
+    t = res.trades
+    assert (t.side == "buy").sum() == 2 and (t.side == "sell").sum() == 2   # 只在开头买一次、最后卖一次
+    assert list(res.signals["carried"]) == [0, 2, 2]
+
+
+def test_engine_matches_direct_equal_weight_compounding():
+    """零成本、1 股为一手、续持也调回等权时，引擎净值 = 每期选中股票等权前瞻收益的连乘。"""
+    from q_platform.factors import forward_returns
+
+    rng = np.random.default_rng(11)
+    returns = rng.normal(0.001, 0.03, (160, 40))
+    m = market(returns)
+    rows = list(range(20, 150, 5))
+    score = rng.normal(size=m.present.shape)
+    score[:, :5] += 3                                     # 让一部分股票经常被续持
+    cfg = exact(top_n=8, hold_days=5, capital=1e9, rebalance_band=0.0)
+    res = run_backtest(m, score, all_pool(m), rows, cfg, start_row=rows[0])
+    fwd, _ = forward_returns(m, 5)
+    from q_platform.strategy.backtest import _pick
+    direct = np.prod([1 + np.mean(fwd[r, _pick(score[r], all_pool(m)[r], 8, 1.0)]) for r in rows])
+    engine = res.daily["nav"].loc[m.dates[rows[-1] + 6]] / 1e9
+    assert engine == pytest.approx(direct, rel=2e-4)
+    assert {"trim", "add"} & set(res.trades.side)          # 确实发生了续持调仓
+
+
+def test_weekly_holding_lasts_until_next_signal_even_in_short_weeks():
+    returns = np.zeros((40, 6))
+    m = market(returns)
+    rng = np.random.default_rng(2)
+    score = rng.normal(size=m.present.shape)
+    rows = [10, 15, 18, 23, 28]                           # 第三期只隔 3 天（节假日短周）
+    res = run_backtest(m, score, all_pool(m), rows, exact(top_n=2, hold_days=5, until_next_signal=True))
+    assert (res.signals["held"] == 2).all()                # 每期都能买满，不会因为上一笔没到期而缺钱
+    assert res.daily["exposure"].iloc[11:29].min() > 0.99            # 第一次买入之后一直满仓
+
+
+def test_builtin_pools_exclude_beijing_exchange():
+    from q_platform.clean import rules
+
+    for spec in STRATEGIES.values():
+        assert spec.pool.boards and rules.BJ not in spec.pool.boards, spec.name

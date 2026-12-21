@@ -1,0 +1,119 @@
+"""策略注册表：一个策略 = 股池 + 因子与方向 + 合成方式 + 调仓频率 / 持有期 / 选股数 + 可选择时。
+
+内置策略来自 2015-2026 周频单因子评估的结论（见 README"因子与信号"）：A 股周频上量价动量表现为反转，
+偏离均线、短期涨幅、最大单日涨幅、波动、换手越小越好，非流动性越大越好。
+注意：``fixed`` 权重的方向是看过全样本结果定的，样本外（报告里的"留出段"）也在那段数据里，结论要打折扣；
+``ic`` 权重只用当时已兑现的历史 IC 决定方向和权重，是更诚实的版本。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+from q_platform.clean import rules
+from q_platform.universe.pool import PoolSpec
+
+STEP = {"D": 1, "W": 5, "M": 20}
+
+# 默认股池：沪深主板、创业板、科创板，不含北交所。北交所开户门槛高（50 万资产 + 2 年经验）、
+# 没有时点 ST 记录、成交稀少且早期数据异常多；放进来时小市值类策略的收益几乎全部来自北交所，不可信。
+NO_BJ = (rules.SH_MAIN, rules.SZ_MAIN, rules.CHINEXT, rules.STAR)
+DEFAULT_POOL = PoolSpec(min_days_listed=120, boards=NO_BJ)
+
+
+@dataclass(frozen=True)
+class TimingRule:
+    """择时仓位：等权全 A 指数在 60 日均线之上时用 above，之下时用 below（都在 0~1 之间）。"""
+
+    above: float = 1.0
+    below: float = 1.0
+
+    def describe(self) -> str:
+        return "等权全 A 在 60 日均线上方仓位 {:.0%}、下方 {:.0%}".format(self.above, self.below)
+
+
+@dataclass(frozen=True)
+class StrategySpec:
+    name: str
+    label: str
+    description: str
+    factors: Tuple[Tuple[str, int], ...]
+    pool: PoolSpec = DEFAULT_POOL
+    weighting: str = "fixed"              # fixed | ic
+    neutralize_size: bool = False
+    freq: str = "W"                       # D | W | M：出信号的频率
+    hold_days: int = 5
+    top_n: int = 30
+    timing: Optional[TimingRule] = None
+    buy_gap_limit: Optional[float] = None
+    tags: Tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def tranches(self) -> int:
+        """同时在途的笔数：持有期 / 信号间隔，向上取整。每天出信号、持有 2 天 = 2 笔，每笔半仓。"""
+
+        step = STEP[self.freq]
+        return max(1, -(-self.hold_days // step))
+
+    def describe(self) -> str:
+        factors = "、".join("{}{}".format(n, "↑" if d > 0 else "↓") for n, d in self.factors)
+        weight = "历史 IC 滚动加权（方向由历史决定）" if self.weighting == "ic" else "按给定方向等权"
+        parts = [
+            "股池：{}".format(self.pool.describe()),
+            "因子：{}，{}{}".format(factors, weight, "，市值中性" if self.neutralize_size else ""),
+            "调仓：{}出信号，t+1 开盘买，{}；每次选前 {} 只；同时 {} 笔在途，每笔 {:.0%} 资金".format(
+                {"D": "每个交易日", "W": "每周最后一个交易日", "M": "每月最后一个交易日"}[self.freq],
+                "持有 {} 个交易日后开盘卖".format(self.hold_days) if self.freq == "D" else "持有到下一个调仓日的次日开盘",
+                self.top_n, self.tranches, 1.0 / self.tranches),
+        ]
+        if self.timing:
+            parts.append("择时：" + self.timing.describe())
+        if self.buy_gap_limit is not None:
+            parts.append("开盘涨幅 ≥ {:.0%} 不买".format(self.buy_gap_limit))
+        return "；".join(parts)
+
+
+REVERSAL = (("ma_dev_60", -1), ("max_ret_20", -1), ("mom_20", -1), ("vol_20", -1), ("turn_20", -1))
+
+STRATEGIES: Dict[str, StrategySpec] = {s.name: s for s in [
+    StrategySpec(
+        "reversal_w", "周频反转组合",
+        "五个反转 / 低波 / 低换手因子等权合成，每周买分数最高的 30 只。",
+        REVERSAL, tags=("反转", "周频")),
+    StrategySpec(
+        "reversal_ic_w", "周频反转组合（滚动 IC 加权）",
+        "同上，但权重和方向只用当时已兑现的过去 52 周 IC 决定，不借用事后知道的方向。",
+        REVERSAL, weighting="ic", tags=("反转", "周频", "样本外诚实")),
+    StrategySpec(
+        "reversal_neutral_w", "周频反转组合（市值中性）",
+        "因子先对对数市值回归取残差再合成，检验反转收益是不是只来自小盘股。",
+        REVERSAL, neutralize_size=True, tags=("反转", "周频", "市值中性")),
+    StrategySpec(
+        "reversal_timing_w", "周频反转组合 + 均线择时",
+        "等权全 A 在 60 日均线之上时半仓、之下时满仓（历史上均线下方下一周收益更高、反转更强）。",
+        REVERSAL, timing=TimingRule(above=0.5, below=1.0), tags=("反转", "周频", "择时")),
+    StrategySpec(
+        "half_roll_d", "日频半仓滚动反转",
+        "每天收盘选短期跌得多、近期没有暴涨的 10 只，次日开盘用半仓买入、持有 2 天；两笔交替，始终约满仓。",
+        (("mom_5", -1), ("max_ret_20", -1), ("ma_dev_20", -1)),
+        freq="D", hold_days=2, top_n=10, buy_gap_limit=0.07, tags=("反转", "日频", "半仓滚动")),
+    StrategySpec(
+        "small_illiquid_w", "周频小市值 + 非流动性",
+        "总市值越小、Amihud 非流动性越大越好；换手最低的一类，最低佣金和整手的影响要看清楚。",
+        (("size", -1), ("amihud_20", 1)), tags=("规模", "流动性", "周频")),
+    StrategySpec(
+        "trend_w", "周频趋势跟随（对照）",
+        "均线多头、接近一年高点、中期涨幅大的股票。单因子评估里这些方向是负的，用来对照。",
+        (("ma_trend_20_60", 1), ("high_250", 1), ("mom_120", 1)), tags=("趋势", "周频", "对照")),
+]}
+
+
+def get(name: str) -> StrategySpec:
+    if name not in STRATEGIES:
+        raise KeyError("未知策略 {}，可选：{}".format(name, "、".join(STRATEGIES)))
+    return STRATEGIES[name]
+
+
+def names() -> List[str]:
+    return list(STRATEGIES)
