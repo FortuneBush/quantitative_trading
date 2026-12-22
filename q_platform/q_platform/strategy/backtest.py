@@ -64,6 +64,7 @@ class BacktestResult:
     trades: pd.DataFrame                 # 每笔成交：date, symbol, side, shares, price, amount, cost
     signals: pd.DataFrame                # 每个调仓日：picked, held, carried, blocked, budget
     notes: List[str] = field(default_factory=list)
+    positions: Optional[pd.DataFrame] = None   # 最后一天收盘的持仓：symbol, units, value, due（到期没卖掉）
 
 
 def _pick(score: np.ndarray, mask: np.ndarray, top_n: int, max_ratio: float,
@@ -93,8 +94,13 @@ def _mark(open_row: np.ndarray, price_row: np.ndarray, present_row: np.ndarray, 
 
 def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows: Sequence[int],
                  config: BacktestConfig, exposure: Optional[Dict[int, float]] = None,
-                 start_row: int = 0, down_limit: Optional[np.ndarray] = None) -> BacktestResult:
-    """score：日期 × 股票的分数（只在 signal_rows 上有意义）；exposure：调仓日 -> 仓位系数 [0, 1]。"""
+                 start_row: int = 0, down_limit: Optional[np.ndarray] = None,
+                 delisted: Optional[np.ndarray] = None) -> BacktestResult:
+    """score：日期 × 股票的分数（只在 signal_rows 上有意义）；exposure：调仓日 -> 仓位系数 [0, 1]。
+
+    delisted：已知退市的股票（布尔向量）。不给时把"之后再无成交"当作退市；数据的最后几天会把停牌误判成退市，
+    所以逐日推进的模拟盘必须给。
+    """
 
     n, k = m.present.shape
     raw_open = m.open.astype("float64")
@@ -106,6 +112,8 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
     raw_close = m.panel.values["close"].astype("float64")
     prev_close = np.vstack([np.full((1, k), np.nan), pd.DataFrame(raw_close).ffill().to_numpy()[:-1]])
     last_traded = np.where(m.present.any(axis=0), n - 1 - np.argmax(m.present[::-1], axis=0), -1)
+    if delisted is not None:
+        last_traded = np.where(delisted, last_traded, n)
     signal_set = set(int(r) for r in signal_rows)
     cost = config.cost
     H = max(1, int(config.hold_days))
@@ -273,4 +281,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
     if forced_exits:
         notes.append("{} 次持仓股票之后再无成交（退市），按最后收盘价的 {:.0%} 了结{}".format(
             forced_exits, config.delist_recovery, "，结果偏乐观" if config.delist_recovery >= 1 else ""))
-    return BacktestResult(daily, trades, signals, notes)
+    held = [(m.symbols[int(c)], float(u), float(u * price[n - 1, int(c)]), late)
+            for group, late in ((open_tranches, False), (lingering, True)) for t in group for c, u in zip(t.cols, t.units)]
+    positions = pd.DataFrame(held, columns=["symbol", "units", "value", "due"])
+    return BacktestResult(daily, trades, signals, notes, positions)

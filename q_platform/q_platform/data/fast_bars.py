@@ -234,6 +234,21 @@ def update(db_path: str, end: str, *, symbols: Optional[Sequence[str]] = None, w
     return summary
 
 
+def refresh_calendar(db_path: str, fetch: Optional[Callable[[], Any]] = None) -> None:
+    """顺便刷新交易日历（跨年时要有下一年的）；失败只告警，沿用已有日历。"""
+
+    from .akshare_fetcher import AkShareFetcher
+    from .storage import SQLiteStorage
+
+    try:
+        frame = (fetch or AkShareFetcher().fetch_trade_calendar)()
+        with SQLiteStorage(db_path) as db:
+            db.upsert_dataframe("trade_calendar", frame)
+        LOG.info("交易日历到 %s", frame["trade_date"].max())
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("交易日历刷新失败，沿用已有的：%s", str(exc)[:120])
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m q_platform.data.fast_bars", description="沪深股票日线快速增量（baostock）")
     parser.add_argument("--db", default="data/market.db")
@@ -244,6 +259,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .transport import limited_http
 
     with limited_http(50):
+        refresh_calendar(args.db)
         summary = update(args.db, args.end, workers=args.workers)
     LOG.info("完成：更新 %d 只、%d 行，除权 %d 次，停牌无新行情 %d 只，跳过 %d 只", summary["stocks"], summary["bars"],
              summary["ex_dividend"], summary["unchanged"], len(summary["skipped"]))

@@ -288,14 +288,9 @@ def compare(outcomes: Sequence[Outcome]) -> str:
 
 # ---- 最新一期选股 -----------------------------------------------------------------------
 
-def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None,
-                 held: Sequence[str] = ()) -> pd.DataFrame:
-    """某个交易日收盘后（默认最新一天）的选股清单：下一个交易日开盘买入的候选。
+def score_on(data: PoolData, spec: StrategySpec, day: str):
+    """某个交易日收盘后的股池与分数，只加载当天及以前的数据。返回 (行情, 当天行号, 股池, 分数)。"""
 
-    held：手里已有的股票；策略带持仓缓冲时，排名还够的继续持有，其余列在 attrs["sell"] 里。
-    """
-
-    day = day or data.last_date
     calendar = data.calendar
     position = {d: i for i, d in enumerate(calendar)}
     history = 60 if spec.weighting == "fixed" else 400
@@ -317,9 +312,20 @@ def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None,
         pool[members["trade_date"].map(row).to_numpy(), members["symbol"].map(col).to_numpy()] = True
     comp = composite(m, spec.factors, pool, [row[d] for d in dates], weighting=spec.weighting, horizon=spec.hold_days,
                      neutralize_size=spec.neutralize_size)
-    r = row[day]
-    score = comp.score[r]
-    ok = pool[r] & np.isfinite(score)
+    return m, row[day], pool[row[day]], comp.score[row[day]]
+
+
+def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None,
+                 held: Sequence[str] = ()) -> pd.DataFrame:
+    """某个交易日收盘后（默认最新一天）的选股清单：下一个交易日开盘买入的候选。
+
+    held：手里已有的股票；策略带持仓缓冲时，排名还够的继续持有，其余列在 attrs["sell"] 里。
+    """
+
+    day = day or data.last_date
+    m, r, members, score = score_on(data, spec, day)
+    col = {s: i for i, s in enumerate(m.symbols)}
+    ok = members & np.isfinite(score)
     n = int(ok.sum())
     held_cols = [col[s] for s in held if s in col]
     order = _pick(score, ok, spec.top_n, 0.2, held_cols, spec.hold_ratio)

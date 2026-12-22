@@ -1,5 +1,5 @@
 #!/bin/bash
-# 收盘后数据更新（需要时在 8x-5090 服务器上手动运行，不做定时）：采集 → 时点参考数据 → 清洗 → 报告；周五（或 WEEKLY=1）再加估值、财报、股池复核和因子评估。
+# 收盘后数据更新（需要时在 8x-5090 服务器上手动运行，不做定时）：沪深行情 / 指数 / ST → 清洗 → 模拟盘记账 → 北交所和 ETF → 再清洗 → 报告；周五（或 WEEKLY=1）再加估值、财报、股池复核和因子评估。
 #
 #   scripts/daily_update.sh                # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
 #   scripts/daily_update.sh 2026-12-15     # 指定目标日
@@ -72,31 +72,32 @@ step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码
 
 echo "== 每日更新 目标日 $TARGET（周度步骤: $WEEKLY）" | tee -a "$LOG"
 
-# 1. 证券名单（只在全部校验通过后才替换 CSV；失败时沿用上一份）
-step universe $PY scripts/refresh_stock_universe.py --output data/stocks_current.csv
-
-# 2. 沪深股票日线、复权因子、逐日 ST：baostock 快速通道（约 15 分钟）；对不上的整只留给第 6 步的新浪通道
+# 1. 沪深股票日线、复权因子、逐日 ST：baostock 快速通道（约 15 分钟）；对不上的整只留给第 5 步的新浪通道
 step fast $PY -m q_platform.data.fast_bars --db "$DB" --end "$TARGET"
 
-# 3. 宽基指数日线、当天 ST 名单（含北交所）与中证指数成分快照
+# 2. 宽基指数日线、当天 ST 名单（含北交所）与中证指数成分快照
 step index $PY -m q_platform.data.index_bars --db "$DB" --end "$TARGET"
 step snapshot $PY -m q_platform.data.reference --db "$DB" snapshot
 
-# 4. baostock：快速通道没覆盖到的逐日 ST、新退市股票、指数成分历史（都是续查）
+# 3. baostock：快速通道没覆盖到的逐日 ST、新退市股票、指数成分历史（都是续查）
 step baostock $PY -m q_platform.data.reference --db "$DB" history --end "$TARGET"
 
-# 5. 清洗。到这里策略和模拟盘需要的数据就齐了
+# 4. 清洗。到这里策略和模拟盘需要的数据就齐了
 step clean $PY -m q_platform.clean build
 touch "data/logs/core-ready-$TARGET"
+# 模拟盘：补信号、记账、写报告（没有开户时什么也不做）
+step paper $PY -m q_platform.paper update
 
-# 6. 其余：ETF、北交所、新股、第 2 步跳过的股票（新浪，50 次/分钟限速）；周五加估值和财报。之后再增量清洗一次
+# 5. 其余：ETF、北交所、新股、第 1 步跳过的股票（新浪，50 次/分钟限速）；周五加估值和财报。之后再增量清洗一次
+# 证券名单只在全部校验通过后才替换 CSV；北交所网站经常要重试很久，所以放在核心数据之后
+step universe $PY scripts/refresh_stock_universe.py --output data/stocks_current.csv
 EXTRA=(--no-valuation); [[ "$WEEKLY" == 1 ]] && EXTRA=(--financial-refresh)
 step market $PY -m q_platform.data.backfill --db "$DB" --universe data/stocks_current.csv \
     --incremental --end "$TARGET" --workers 12 --passes 3 "${EXTRA[@]}"
 step clean_rest $PY -m q_platform.clean build
 step report bash -c "$PY -m q_platform.clean report > data/logs/clean_report-$TARGET.txt"
 
-# 7. 周度：股池复核、因子评估
+# 6. 周度：股池复核、因子评估
 if [[ "$WEEKLY" == 1 ]]; then
     step pool bash -c "$PY check_pool.py > data/logs/pool_check-$TARGET.txt"
     step factors $PY -m q_platform.factors eval --start 2015-01-01 --freq W \
