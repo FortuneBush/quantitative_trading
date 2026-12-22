@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from dataclasses import replace
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from q_platform.strategy import library
 from q_platform.strategy.cost import CostModel
-from q_platform.strategy.runner import compare, latest_picks, run_strategy, save
+from q_platform.strategy.runner import compare, compare_saved, latest_picks, run_strategy, save
 from q_platform.universe.pool import PoolData
 
 
@@ -40,6 +41,8 @@ def main(argv=None) -> int:
     run.add_argument("--delist-recovery", type=float, default=1.0, help="退市时按最后收盘价的几成收回，压力测试用")
     run.add_argument("--top-n", type=int, default=None, help="覆盖策略的选股数")
     run.add_argument("--out", default="data/strategy")
+    table = sub.add_parser("compare", help="把已有回测结果汇总成对比表 compare.md（分开并行跑之后用）")
+    table.add_argument("--out", default="data/strategy")
     picks = sub.add_parser("picks", help="最新交易日收盘后的选股清单")
     picks.add_argument("--strategy", required=True)
     picks.add_argument("--date", default=None)
@@ -51,6 +54,13 @@ def main(argv=None) -> int:
             print("{:<20} {}".format(spec.name, spec.label))
             print("    " + spec.description)
             print("    " + spec.describe())
+        return 0
+
+    if args.command == "compare":
+        files = [Path(args.out) / name / "summary.json" for name in library.names()]
+        text = compare_saved([json.loads(f.read_text(encoding="utf-8")) for f in files if f.exists()])
+        (Path(args.out) / "compare.md").write_text("# 策略对比\n\n" + text, encoding="utf-8")
+        print(text)
         return 0
 
     with PoolData(args.clean, cache_dir=args.cache) as data:

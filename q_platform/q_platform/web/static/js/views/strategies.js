@@ -11,7 +11,7 @@ export default async function (root, ctx) {
   const land = s => { const log = k => s.series[k].map(x => x > 0 ? Math.log(x) : NaN).map((x, i, v) => Number.isFinite(x) ? x : v.slice(0, i).findLast(Number.isFinite) ?? 0), step = Math.max(1, Math.ceil(s.dates.length / 420)), thin = v => v.filter((_, i) => i % step === 0), at = thin(s.dates), nav = thin(s.series['策略']);
     return { main: { values: thin(log('策略')), label: i => `${at[i]}\n净值 ${num(nav[i], 2)}` }, far: ['中证1000', '沪深300', '股池等权'].map(k => thin(log(k))) }; };
   const load = name => get('/api/strategies/' + name), begin = await load(start), l = land(begin);
-  const head = await masthead('策略', `${list.length} 个策略的回测，已扣佣金、印花税和过户费。${list[0].dev_end.slice(0, 4)} 年底以前用于研发，之后是样本外`, { sky: 'violet', ...l }, '近山是选中策略的净值');
+  const head = await masthead('策略', `${list.length} 个策略的回测，已扣佣金、税费和滑点。${list[0].dev_end.slice(0, 4)} 年底以前用于研发，之后是样本外`, { sky: 'violet', ...l }, '近山是选中策略的净值');
   let asked = start;
   const fill = async s => detail.replaceChildren(await view(s));
   const show = async name => { asked = name; const s = await load(name); if (asked !== name) return; history.replaceState(null, '', '#/strategies/' + name); const n = land(s); head.change(n.main, n.far); await fill(s); };
@@ -23,6 +23,7 @@ export default async function (root, ctx) {
     { key: 'dd', label: '最大回撤', right: true, value: s => seg(s, '全区间').max_drawdown, cell: s => pct(seg(s, '全区间').max_drawdown, 0) },
     { key: 'excess', label: '样本外年超额', right: true, value: s => seg(s, '留出段')[EW]?.excess_annual, cell: s => move(seg(s, '留出段')[EW]?.excess_annual, 1) },
     { key: 'ir', label: '信息比率', right: true, value: s => seg(s, '留出段')[EW]?.info_ratio, cell: s => num(seg(s, '留出段')[EW]?.info_ratio, 2) },
+    { key: 't', label: 't 值', right: true, value: s => seg(s, '留出段')[EW]?.t_stat, cell: s => num(seg(s, '留出段')[EW]?.t_stat, 2) },
     { key: 'turn', label: '年换手', right: true, value: s => seg(s, '全区间').turnover, cell: s => num(seg(s, '全区间').turnover, 1) + ' 倍' },
     { key: 'cost', label: '年成本', right: true, value: s => seg(s, '全区间').cost_drag, cell: s => pct(seg(s, '全区间').cost_drag, 1, false) }], list, { sort: ['ir', 'desc'], selected: start, pick: { key: s => s.strategy, go: s => show(s.strategy) } }))), detail);
   await fill(begin);
@@ -31,11 +32,12 @@ async function view(s) {
   const all = seg(s, '全区间'), out = seg(s, '留出段');
   const row = (label, f) => h('tr', {}, h('td', {}, label), ['全区间', '研发段', '留出段'].map(k => h('td', { class: 'r' }, f(seg(s, k)))));
   return h('div', { class: 'grid' },
-    sheet('c8', s.label, `${s.start} 至 ${s.end}，对数坐标，1 = 期初`, curves(s.dates, s.series, lineColors, { height: 420, log: true, area: [s.dates.find(d => d > s.dev_end), '样本外'] }), h('h3', {}, '回撤'), drawdown(s)),
+    sheet('c8', s.label, `${s.start} 至 ${s.end}，对数坐标，1 = 期初，指数含分红`, curves(s.dates, s.series, lineColors, { height: 420, log: true, area: [s.dates.find(d => d > s.dev_end), '样本外'] }), h('h3', {}, '回撤'), drawdown(s)),
     sheet('c4', '绩效', null, h('p', { class: 'lead', style: { marginBottom: '16px' } }, s.description), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}), ['全区间', '研发段', '样本外'].map(x => h('th', { class: 'r' }, x)))), h('tbody', {},
-      row('年化收益', x => move(x.annual_return, 1)), row('年化波动', x => pct(x.annual_vol, 1, false)), row('夏普', x => num(x.sharpe, 2)), row('最大回撤', x => pct(x.max_drawdown, 0)), row('对股池等权超额', x => move(x[EW]?.excess_annual, 1)), row('信息比率', x => num(x[EW]?.info_ratio, 2)),
+      row('年化收益', x => move(x.annual_return, 1)), row('年化波动', x => pct(x.annual_vol, 1, false)), row('夏普', x => num(x.sharpe, 2)), row('最大回撤', x => pct(x.max_drawdown, 0)), row('对股池等权超额', x => move(x[EW]?.excess_annual, 1)), row('信息比率', x => num(x[EW]?.info_ratio, 2)), row('超额 t 值', x => num(x[EW]?.t_stat, 2)),
       row('对沪深300超额', x => move(x['vs 沪深300']?.excess_annual, 1)), row('年换手', x => num(x.turnover, 1) + ' 倍'), row('年成本', x => pct(x.cost_drag, 1, false)), row('平均仓位', x => pct(x.avg_exposure, 0, false)))),
-      s.reasons.length ? h('p', { class: 'notice' }, '未过门槛：' + s.reasons.join('；')) : null),
+      s.reasons.length ? h('p', { class: 'notice' }, '未过门槛：' + s.reasons.join('；')) : null,
+      s.gate ? h('p', { class: 'sub' }, `t 值要达到 ${num(s.gate.critical_t, 2)} 才算显著，已按试过 ${s.gate.trials} 个方案修正。成本：${s.cost}`) : null),
     sheet('c8', '逐年收益', null, yearly(s)), sheet('c4', '规则与提示', null, h('ul', { class: 'rules' }, s.rules.split('；').map(r => h('li', {}, r))), s.notes.length ? h('details', { style: { marginTop: '12px' } }, h('summary', {}, '回测提示'), h('ul', { class: 'rules' }, s.notes.map(n => h('li', {}, n)))) : null));
 }
 const drawdown = s => chart(140, () => ({ ...base({ grid: TIME_GRID(8, 8) }), tooltip: { ...base().tooltip, valueFormatter: v => pct(v, 1) }, xAxis: { ...years(s.dates), axisLabel: { show: false } }, yAxis: axisY({ axis: { max: 0, splitNumber: 2 }, label: { formatter: v => pct(v, 0) } }),

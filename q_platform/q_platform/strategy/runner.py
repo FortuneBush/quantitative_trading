@@ -296,13 +296,19 @@ def _jsonable(value: Any) -> Any:
 def compare(outcomes: Sequence[Outcome]) -> str:
     """多个策略的一张对比表（全区间与留出段）。"""
 
+    return compare_saved([{"strategy": o.spec.name, "label": o.spec.label, "verdict": o.verdict, "summary": o.summary} for o in outcomes])
+
+
+def compare_saved(results: Sequence[Dict[str, Any]]) -> str:
+    """同一张表，从各策略的 summary.json 生成（分开并行跑时用）。"""
+
     lines = ["| 策略 | 结论 | 全区间年化 | 全区间夏普 | 最大回撤 | 留出段年化 | 留出段超额（股池等权） | 留出段信息比率 | 留出段 t 值 | 年化换手 | 成本拖累 |",
              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    for o in outcomes:
-        full, hold = o.summary.get("全区间", {}), o.summary.get("留出段", {})
+    for o in results:
+        full, hold = o["summary"].get("全区间", {}), o["summary"].get("留出段", {})
         rel = hold.get("vs 股池等权", {})
         lines.append("| {}（{}） | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
-            o.spec.label, o.spec.name, o.verdict, _pct(full.get("annual_return")), _num(full.get("sharpe")),
+            o["label"], o["strategy"], o["verdict"], _pct(full.get("annual_return")), _num(full.get("sharpe")),
             _pct(full.get("max_drawdown")), _pct(hold.get("annual_return")), _pct(rel.get("excess_annual")),
             _num(rel.get("info_ratio")), _num(rel.get("t_stat")), _num(full.get("turnover"), 1), _pct(full.get("cost_drag"))))
     return "\n".join(lines) + "\n"

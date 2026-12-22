@@ -270,7 +270,7 @@ python -m q_platform.factors eval --base csi1000_proxy --neutralize --factors mo
 ```bash
 python -m q_platform.strategy list                                        # 内置策略
 python -m q_platform.strategy --cache data/cache run --all                # 全部回测，报告在 data/strategy/<策略>/
-python -m q_platform.strategy run --strategy reversal_neutral_w --capital 300000 --slippage 0.002
+python -m q_platform.strategy run --strategy reversal_neutral_w --capital 300000 --slippage 0.002 --slippage-ticks 1
 python -m q_platform.strategy picks --strategy reversal_buffer_w          # 最新交易日收盘后的选股清单
 python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,000001   # 手里有哪些：标出继续持有的和该卖的
 ```
@@ -286,13 +286,16 @@ python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,0
 - 市值中性统一用**流通市值**：退市股没有总市值，用总市值会把它们自动排除，等于提前知道谁会退市。
 - 有值的因子权重不到 80% 的股票不打分（否则长期停牌后复牌的股票会凭个别因子排到最前面）。
 - 不复权开盘价整手买入，后复权价估值；成本按每笔成交额：佣金万 2.5（单笔最低 5 元）、
-  卖出印花税（2023-08-28 前 1‰、之后 0.5‰）、过户费，可加滑点做压力测试。
+  卖出印花税（2023-08-28 前 1‰、之后 0.5‰）、过户费，
+  以及单边滑点：0.1% 与一个最小价位（0.01 元）取较大，低价股因此更贵（3.5 元的股票约 0.29%）。`--slippage 0 --slippage-ticks 0` 可关掉。
 - 零成本、1 股一手、不留调仓容差时，引擎净值与"每期选中股票等权前瞻收益连乘"一致（有单测）。
 
 **评估**：全区间、研发段（默认到 2022-12-31）、留出段分别算年化收益、波动、夏普、最大回撤、换手、成本拖累，
-以及相对股池等权、沪深 300、中证 1000、中证全指的超额和信息比率，逐年列出。
+以及相对股池等权、沪深 300、中证 1000、中证全指的超额、信息比率和 t 值，逐年列出。三个指数用全收益版本（含分红）。
 留出段要同时满足：相对股池等权信息比率 ≥ 0.3、主动收益 > 0、最大回撤不超过 -45%，
-且全区间跑赢股池等权的年份 ≥ 60%，才判为"通过"。门槛写在 `runner.PassRules`，开跑前定好。
+全区间跑赢股池等权的年份 ≥ 60%，**且留出段主动收益显著**，才判为"通过"。门槛写在 `runner.PassRules`，开跑前定好。
+显著性：主动收益按 5 个交易日一块算 t 值，要求随试过的方案数提高（Šidák 修正，合计 5%）。方案数 = 内置策略 + `library.EXTRA_TRIALS`
+登记的参数变体 + 单因子（方向是看全样本定的），目前 30 个，对应 t ≥ 2.93。以后每多看一个留出段结果就要登记，门槛随之提高。
 
 **内置策略**（`library.py`）：默认股池为沪深主板、创业板、科创板（不含北交所），上市满 120 天、收盘价不低于 2 元（避开面值退市风险）、剔除 ST 和停牌，原因见代码注释。
 
