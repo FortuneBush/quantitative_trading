@@ -20,7 +20,9 @@ import numpy as np
 import pandas as pd
 
 from q_platform.factors.evaluate import forward_returns, standardize
-from q_platform.factors.library import FACTORS, MarketData
+from q_platform.factors.library import FACTORS, MarketData, log_float_mv
+
+MIN_WEIGHT_COVERAGE = 0.8        # 一只股票有值的因子权重不到这个比例就不打分，避免只凭个别因子上榜
 
 
 @dataclass
@@ -66,7 +68,7 @@ def composite(m: MarketData, factors: Sequence[Tuple[str, int]], pool: np.ndarra
     if unknown:
         raise ValueError("未知因子: {}".format(unknown))
     directions = np.array([float(np.sign(d)) or 1.0 for _, d in factors])
-    size = np.log(np.where(m.total_mv > 0, m.total_mv, np.nan)) if neutralize_size else None
+    size = log_float_mv(m) if neutralize_size else None
     values = {n: FACTORS[n].compute(m) for n in names}
 
     # 每个调仓日、每个因子的截面打分（排名居中）
@@ -75,7 +77,7 @@ def composite(m: MarketData, factors: Sequence[Tuple[str, int]], pool: np.ndarra
         for n in names:
             x = values[n][r].astype("float64")
             if size is not None:
-                x = standardize(x, size[r])
+                x = standardize(np.where(pool[r], x, np.nan), size[r])
             ranked[n][r] = centered_rank(x, pool[r])
 
     score = np.full(m.present.shape, np.nan)
@@ -116,7 +118,7 @@ def composite(m: MarketData, factors: Sequence[Tuple[str, int]], pool: np.ndarra
 
 
 def _combine(parts: List[np.ndarray], weights: np.ndarray) -> np.ndarray:
-    """加权求和；某个因子在某只股票上缺失时，用其余因子按权重重新归一（全部缺失为 NaN）。"""
+    """加权求和；个别因子缺失时用其余因子按权重重新归一，缺得太多（见 MIN_WEIGHT_COVERAGE）则不打分。"""
 
     stack = np.vstack(parts)
     have = np.isfinite(stack)
@@ -124,5 +126,6 @@ def _combine(parts: List[np.ndarray], weights: np.ndarray) -> np.ndarray:
     total = w.sum(axis=0)
     signed = np.nansum(np.where(have, stack * weights[:, None], 0.0), axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        out = np.where(total > 0, signed / total * np.abs(weights).sum(), np.nan)
+        full = np.abs(weights).sum()
+        out = np.where((total > 0) & (total >= MIN_WEIGHT_COVERAGE * full - 1e-12), signed / total * full, np.nan)
     return out

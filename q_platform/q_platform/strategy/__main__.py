@@ -36,11 +36,13 @@ def main(argv=None) -> int:
     run.add_argument("--commission", type=float, default=0.00025, help="佣金费率，默认万 2.5")
     run.add_argument("--min-commission", type=float, default=5.0)
     run.add_argument("--slippage", type=float, default=0.0, help="单边滑点（成交额比例），压力测试用")
+    run.add_argument("--delist-recovery", type=float, default=1.0, help="退市时按最后收盘价的几成收回，压力测试用")
     run.add_argument("--top-n", type=int, default=None, help="覆盖策略的选股数")
     run.add_argument("--out", default="data/strategy")
     picks = sub.add_parser("picks", help="最新交易日收盘后的选股清单")
     picks.add_argument("--strategy", required=True)
     picks.add_argument("--date", default=None)
+    picks.add_argument("--held", default="", help="手里已有的股票代码，逗号分隔；会标出继续持有的和该卖的")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -53,10 +55,12 @@ def main(argv=None) -> int:
     with PoolData(args.clean, cache_dir=args.cache) as data:
         if args.command == "picks":
             spec = library.get(args.strategy)
-            frame = latest_picks(data, spec, args.date)
+            frame = latest_picks(data, spec, args.date, [s.strip() for s in args.held.split(",") if s.strip()])
             print("{} 收盘后 {}：股池 {} 只，选出 {} 只（下一个交易日开盘买入的候选）".format(
                 frame.attrs["day"], spec.label, frame.attrs["pool"], len(frame)))
             print(frame.to_string(index=False, float_format=lambda x: "{:.4f}".format(x)))
+            if frame.attrs["sell"]:
+                print("该卖出：" + "、".join(frame.attrs["sell"]))
             return 0
         chosen = library.names() if args.all else (args.strategy or [])
         if not chosen:
@@ -69,7 +73,7 @@ def main(argv=None) -> int:
                 spec = replace(spec, top_n=args.top_n)
             t0 = time.time()
             outcome = run_strategy(data, spec, start=args.start, end=args.end, capital=args.capital, cost=cost,
-                                   dev_end=args.dev_end)
+                                   dev_end=args.dev_end, delist_recovery=args.delist_recovery)
             paths = save(outcome, Path(args.out) / name)
             full = outcome.summary.get("全区间", {})
             print("{}：{}，全区间年化 {:+.1%}、夏普 {:.2f}、最大回撤 {:.1%}，用时 {:.0f}s → {}".format(

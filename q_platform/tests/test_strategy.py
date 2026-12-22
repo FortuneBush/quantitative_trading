@@ -218,3 +218,58 @@ def test_builtin_pools_exclude_beijing_exchange():
     for spec in STRATEGIES.values():
         assert spec.pool.boards and rules.BJ not in spec.pool.boards, spec.name
         assert spec.pool.min_price and spec.pool.min_price >= 2.0, spec.name
+
+
+def test_hold_buffer_keeps_position_until_rank_drops_out():
+    m = market(np.zeros((40, 10)))
+    score = np.tile(np.arange(10, 0, -1, dtype=float), (40, 1))     # 第 0 只最好
+    score[15:20, 0] = 6.5                                            # 降到第 5 名：仍在前 50%
+    score[20:, 0] = 0.5                                              # 降到最后一名
+    cfg = exact(top_n=2, hold_ratio=0.5, until_next_signal=True)
+    res = run_backtest(m, score, all_pool(m), [10, 15, 20, 25], cfg)
+    sells = res.trades[(res.trades.symbol == m.symbols[0]) & (res.trades.side == "sell")]
+    assert list(sells.date) == [m.dates[21]]                         # 第 15 行不卖，掉到末位后才卖
+    plain = run_backtest(m, score, all_pool(m), [10, 15, 20, 25], exact(top_n=2, until_next_signal=True))
+    assert plain.trades[(plain.trades.symbol == m.symbols[0]) & (plain.trades.side == "sell")].date.iloc[0] == m.dates[16]
+
+
+def test_selected_holding_is_not_sold_when_it_opens_limit_up_or_is_suspended():
+    base = market(np.zeros((40, 3)))
+    score = np.tile([3.0, 2.0, 1.0], (40, 1))
+    opens = np.full((40, 3), np.nan)
+    opens[16, 0] = base.up_limit[16, 0]                              # 换仓日涨停开盘
+    present = np.ones((40, 3), dtype=bool)
+    present[16, 1] = False                                           # 换仓日停牌
+    m = market(np.zeros((40, 3)), present=present, opens=opens)
+    res = run_backtest(m, score, all_pool(m), [10, 15, 20], exact(top_n=2, until_next_signal=True))
+    assert not res.trades[(res.trades.side == "sell") & (res.trades.date == m.dates[16])].size
+    assert res.signals["carried"].iloc[1] == 2
+
+
+def test_delist_recovery_reduces_proceeds():
+    present = np.ones((20, 2), dtype=bool)
+    present[8:, 0] = False
+    m = market(np.zeros((20, 2)), present=present)
+    score = np.tile([2.0, 1.0], (20, 1))
+    full, none = (run_backtest(m, score, all_pool(m), [5], exact(hold_days=5, delist_recovery=x)).daily["nav"].iloc[-1]
+                  for x in (1.0, 0.0))
+    assert full == pytest.approx(100_000) and none < 100
+
+
+def test_size_neutral_score_does_not_depend_on_total_market_value():
+    """退市股没有总市值；市值中性不能因此把它们排除（否则等于提前知道谁会退市）。"""
+    rng = np.random.default_rng(9)
+    panel = make_panel(rng.normal(0, 0.02, (120, 60)))
+    a = composite(MarketData(panel), (("mom_20", -1),), np.ones((120, 60), bool), [100], neutralize_size=True)
+    panel.values["total_mv"][:, :10] = np.nan
+    b = composite(MarketData(panel), (("mom_20", -1),), np.ones((120, 60), bool), [100], neutralize_size=True)
+    np.testing.assert_allclose(a.score[100], b.score[100])
+    assert np.isfinite(b.score[100][:10]).all()
+
+
+def test_stock_with_most_factors_missing_gets_no_score():
+    from q_platform.strategy.signals import _combine
+
+    parts = [np.array([0.4, 0.1])] + [np.array([np.nan, 0.1])] * 4
+    out = _combine(parts, np.full(5, 0.2))
+    assert np.isnan(out[0]) and out[1] == pytest.approx(0.1)

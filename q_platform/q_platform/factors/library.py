@@ -21,7 +21,7 @@ import pandas as pd
 from q_platform.universe.pool import Panel
 
 MIN_FRACTION = 0.8
-PANEL_FIELDS = ("open", "close", "adj_factor", "ret", "turnover", "amount", "total_mv", "up_limit")
+PANEL_FIELDS = ("open", "close", "adj_factor", "ret", "turnover", "amount", "total_mv", "float_mv", "up_limit")
 
 
 class MarketData:
@@ -46,6 +46,7 @@ class MarketData:
         self.turnover = np.where(self.present, v["turnover"], np.nan).astype(f32)
         self.amount = np.where(self.present, v["amount"], np.nan).astype(f32)
         self.total_mv = v["total_mv"].astype(f32)
+        self.float_mv = v["float_mv"].astype(f32)
         self.open = v["open"].astype(f32)
         self.up_limit = v["up_limit"].astype(f32)
         self._traded: Dict[int, np.ndarray] = {}
@@ -134,6 +135,15 @@ def _size(m: MarketData) -> np.ndarray:
     return np.log(np.where(m.total_mv > 0, m.total_mv, np.nan))
 
 
+def log_float_mv(m: MarketData) -> np.ndarray:
+    """对数流通市值，市值中性化统一用它。
+
+    不能用总市值：退市股没有总市值，"缺市值就排除"等于提前知道谁会退市（未来信息）。北交所股票没有流通市值。
+    """
+
+    return np.log(np.where(m.float_mv > 0, m.float_mv, np.nan))
+
+
 FACTORS: Dict[str, Factor] = {f.name: f for f in [
     Factor("mom_5", "5日涨幅", "动量/反转", 5, _momentum(5), "短期：A 股通常是反转（涨多了回落）"),
     Factor("mom_20", "20日涨幅", "动量/反转", 20, _momentum(20)),
@@ -150,7 +160,8 @@ FACTORS: Dict[str, Factor] = {f.name: f for f in [
     Factor("turn_20", "20日均换手率", "流动性", 20, _turnover(20)),
     Factor("turn_ratio_5_60", "换手率异动", "流动性", 60, _turnover_ratio(5, 60), "近 5 日换手 ÷ 近 60 日换手"),
     Factor("amihud_20", "非流动性", "流动性", 20, _amihud(20), "每亿元成交引起的价格变化"),
-    Factor("size", "总市值（对数）", "规模", 1, _size),
+    Factor("size", "总市值（对数）", "规模", 1, _size, "退市股没有总市值，含幸存者偏差；选股用 float_size"),
+    Factor("float_size", "流通市值（对数）", "规模", 1, log_float_mv, "包含退市股；北交所没有"),
 ]}
 
 

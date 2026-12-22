@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from q_platform.factors.library import PANEL_FIELDS, Factor, MarketData, resolve
+from q_platform.factors.library import PANEL_FIELDS, Factor, MarketData, log_float_mv, resolve
 from q_platform.factors.timing import signals
 from q_platform.universe.pool import PoolData, PoolSpec, build_pool, rebalance_dates
 
@@ -93,7 +93,7 @@ def period_records(m: MarketData, factor: Factor, rows: Sequence[int], pool: np.
     """逐期计算 IC 和分组收益。每条记录带上两端分组的股票集合，换手率在汇总时再算（可以跨分段拼接）。"""
 
     values = factor.compute(m)
-    size = np.log(np.where(m.total_mv > 0, m.total_mv, np.nan)) if neutralize else None
+    size = log_float_mv(m) if neutralize else None
     columns = np.arange(len(m.symbols), dtype=np.int32)    # 列号即股票（各段宽表的股票顺序相同）
     records = []
     for r in rows:

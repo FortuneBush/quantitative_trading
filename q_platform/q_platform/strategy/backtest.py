@@ -12,9 +12,10 @@
 * 续持：到期的股票如果又被新信号选中，直接转入新的一笔，不卖出再买回（省掉无谓的换手和成本）；
   它的市值偏离这一笔的等权目标超过 ``rebalance_band`` 时减仓或加仓回到目标，否则不动。
   不调权重的话，涨多了的股票会越拿越重，组合悄悄变成"重仓少数几只"。
+* 持仓缓冲：给了 ``hold_ratio`` 时，手里的股票排名仍在股池前 hold_ratio 就优先保留，空出来的名额才从最高分往下补。
 * 买不进：t+1 停牌、以涨停价开盘、或开盘涨幅超过 ``buy_gap_limit`` 的股票这一笔不买（不递补）。
 * 卖不出：到期日停牌或以跌停价开盘，顺延到下一个能卖的开盘；股票此后再也没有成交（退市）时，
-  按最后一个收盘价强制了结并计数（偏乐观，报告里会提示）。
+  按最后一个收盘价 × ``delist_recovery`` 强制了结并计数（默认 1.0 偏乐观，报告里会提示）。
 * 股数：按不复权开盘价整手（100 股）买入；持仓用后复权价估值，分红送股不会产生假的盈亏。
 * 成本：见 ``cost.CostModel``，按每一笔实际成交额计算（最低佣金对小资金影响很大）。
 """
@@ -44,6 +45,8 @@ class BacktestConfig:
     buy_gap_limit: Optional[float] = None
     lot_size: int = 100
     until_next_signal: bool = False      # True：持有到下一个调仓日（周频 / 月频），而不是固定 hold_days 天
+    hold_ratio: Optional[float] = None   # 持仓缓冲：手里的股票只要排名还在股池前这个比例内就继续拿，掉出去才换
+    delist_recovery: float = 1.0         # 退市了结时按最后收盘价的几成收回；压力测试时调低
     rebalance_band: float = 0.25         # 续持股票市值偏离目标超过 ±25% 才调整，避免为小偏差交易
 
 
@@ -63,15 +66,23 @@ class BacktestResult:
     notes: List[str] = field(default_factory=list)
 
 
-def _pick(score: np.ndarray, mask: np.ndarray, top_n: int, max_ratio: float) -> np.ndarray:
+def _pick(score: np.ndarray, mask: np.ndarray, top_n: int, max_ratio: float,
+          held: Sequence[int] = (), hold_ratio: Optional[float] = None) -> np.ndarray:
+    """按分数从高到低选；给了 hold_ratio 时，已持有且排名仍在前 hold_ratio 的优先保留。"""
+
     ok = mask & np.isfinite(score)
     n = int(ok.sum())
     if n == 0:
         return np.array([], dtype=int)
     k = max(1, min(top_n, int(n * max_ratio)))
     cols = np.where(ok)[0]
-    order = np.argsort(-score[cols], kind="stable")
-    return cols[order[:k]]
+    ranked = cols[np.argsort(-score[cols], kind="stable")]
+    if hold_ratio is None or not len(held):
+        return ranked[:k]
+    kept = ranked[: max(k, int(n * hold_ratio))]
+    kept = kept[np.isin(kept, np.asarray(list(held), dtype=int))][:k]
+    fresh = ranked[~np.isin(ranked, kept)][: k - len(kept)]
+    return np.concatenate([kept, fresh])
 
 
 def _mark(open_row: np.ndarray, price_row: np.ndarray, present_row: np.ndarray, cols: np.ndarray) -> np.ndarray:
@@ -114,6 +125,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
         due = [t for t in open_tranches if t.exit_row <= d] + lingering
         open_tranches = [t for t in open_tranches if t.exit_row > d]
         lingering = []
+        held = set(int(c) for t in due for c in t.cols)
 
         # ---- 今天开盘要建的一笔：信号来自前一个交易日收盘 ----
         s = d - 1
@@ -121,17 +133,18 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
         picks = buy_cols = np.array([], dtype=int)
         blocked = 0
         if is_signal:
-            picks = _pick(score[s], pool[s], config.top_n, config.max_pick_ratio)
+            picks = _pick(score[s], pool[s], config.top_n, config.max_pick_ratio, held, config.hold_ratio)
             ok = m.present[d, picks] & np.isfinite(raw_open[d, picks]) & (raw_open[d, picks] > 0)
             ok &= ~(np.isfinite(up_limit[d, picks]) & (raw_open[d, picks] >= up_limit[d, picks] - LIMIT_TOL))
             if config.buy_gap_limit is not None:
                 with np.errstate(invalid="ignore"):
                     gap = raw_open[d, picks] / prev_close[d, picks] - 1.0
                 ok &= ~(gap >= config.buy_gap_limit)
-            blocked = int((~ok).sum())
+            blocked = sum(1 for c, can in zip(picks, ok) if not can and int(c) not in held)
             blocked_buys += blocked
             buy_cols = picks[ok]
-        wanted = set(int(c) for c in buy_cols)
+        # 已经持有又被选中的，不管今天能不能买都继续拿着（涨停开盘、停牌不影响"不卖"）
+        wanted = set(int(c) for c in picks if int(c) in held)
 
         # ---- 开盘：到期的分笔里，仍被选中的股票直接转入新的一笔（不卖不买），其余卖出 ----
         carried: Dict[int, float] = {}
@@ -154,7 +167,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
                     trade_rows.append((day, m.symbols[c], "sell", value / raw_open[d, c], raw_open[d, c], value, fee))
                     keep[i] = False
                 elif suspended and last_traded[c] < d:
-                    value = t.units[i] * price[d, c]               # 退市：按最后收盘价了结
+                    value = t.units[i] * price[d, c] * config.delist_recovery      # 退市了结
                     fee = cost.sell_cost(value, day)
                     cash += value - fee
                     sold += value
@@ -176,16 +189,19 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
             holdings_open = sum(float((t.units * _mark(open_adj[d], price[d], m.present[d], t.cols)).sum())
                                 for t in open_tranches + lingering)
             if len(carried_cols):
-                holdings_open += float((carried_units * open_adj[d, carried_cols]).sum())
+                holdings_open += float((carried_units * _mark(open_adj[d], price[d], m.present[d], carried_cols)).sum())
             nav_open = cash + holdings_open
             share = 1.0 if exposure is None else float(exposure.get(s, 1.0))
             target = nav_open * share / max(1, config.tranches)
             units_of = {int(c): float(u) for c, u in zip(carried_cols, carried_units)}
             buy_rate = 1 + cost.commission_rate + cost.transfer_rate + cost.slippage_rate
-            if len(buy_cols) and target > 0:
-                per = target / len(buy_cols)
+            members = len(set(int(c) for c in buy_cols) | set(carried))
+            if members and target > 0:
+                per = target / members
                 # 续持的股票偏离目标市值超过 rebalance_band 时调回去：先减仓（回笼现金），再加仓和买新股
-                for c in [int(c) for c in buy_cols if int(c) in carried]:
+                for c in sorted(carried):
+                    if not m.present[d, c] or (np.isfinite(down[d, c]) and raw_open[d, c] <= down[d, c] + LIMIT_TOL):
+                        continue                                   # 停牌或开盘跌停，减不了仓
                     value = units_of[c] * open_adj[d, c]
                     if value > per * (1 + config.rebalance_band):
                         lots = int((value - per) / (raw_open[d, c] * config.lot_size))
@@ -255,5 +271,6 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
         notes.append("到期该卖但卖不出、顺延到下一个开盘：停牌 {} 次、开盘跌停 {} 次（按持仓 × 天计）".format(
             suspended_days, limit_down_days))
     if forced_exits:
-        notes.append("{} 次持仓股票之后再无成交（退市），按最后收盘价了结，结果偏乐观".format(forced_exits))
+        notes.append("{} 次持仓股票之后再无成交（退市），按最后收盘价的 {:.0%} 了结{}".format(
+            forced_exits, config.delist_recovery, "，结果偏乐观" if config.delist_recovery >= 1 else ""))
     return BacktestResult(daily, trades, signals, notes)

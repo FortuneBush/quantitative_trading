@@ -34,7 +34,8 @@ def make_panel(returns, *, factor=None, present=None, open_gap=0.0, seed=0):
     values = {
         "open": open_, "close": close, "adj_factor": factor, "ret": returns,
         "turnover": rng.uniform(0.005, 0.05, (n, k)), "amount": rng.uniform(1e7, 1e9, (n, k)),
-        "total_mv": rng.uniform(1e9, 1e11, (n, k)), "up_limit": np.round(prev * 1.1, 2),
+        "total_mv": rng.uniform(1e9, 1e11, (n, k)), "float_mv": rng.uniform(1e9, 5e10, (n, k)),
+        "up_limit": np.round(prev * 1.1, 2),
     }
     values = {name: np.where(present, v, np.nan).astype("float32") for name, v in values.items()}
     return Panel(weekdays("2020-01-02", n), ["{:06d}".format(600000 + i) for i in range(k)], values, present)

@@ -14,7 +14,7 @@ import pandas as pd
 from q_platform.factors.library import FACTORS, PANEL_FIELDS, MarketData
 from q_platform.factors.timing import signals as timing_signals
 from q_platform.strategy import metrics
-from q_platform.strategy.backtest import BacktestConfig, BacktestResult, run_backtest
+from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
 from q_platform.strategy.cost import CostModel
 from q_platform.strategy.library import STEP, StrategySpec
 from q_platform.strategy.signals import Composite, composite
@@ -68,6 +68,7 @@ def _index_returns(data: PoolData, dates: Sequence[str]) -> pd.DataFrame:
 
 def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, capital: float = 1_000_000.0,
                  cost: CostModel = CostModel(), dev_end: str = "2022-12-31", rules: PassRules = PassRules(),
+                 delist_recovery: float = 1.0,
                  log: Callable[[str], None] = print) -> Outcome:
     end = min(end, data.last_date)
     calendar = data.calendar
@@ -101,7 +102,8 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
                     for r in rows}
 
     config = BacktestConfig(hold_days=spec.hold_days, tranches=spec.tranches, top_n=spec.top_n, capital=capital,
-                            cost=cost, buy_gap_limit=spec.buy_gap_limit, until_next_signal=spec.freq != "D")
+                            cost=cost, buy_gap_limit=spec.buy_gap_limit, until_next_signal=spec.freq != "D",
+                            hold_ratio=spec.hold_ratio, delist_recovery=delist_recovery)
     log("{}：逐日回测…".format(spec.name))
     result = run_backtest(m, comp.score, pool, rows, config, exposure=exposure, start_row=row[trading[0]])
     nav = result.daily["nav"]
@@ -286,8 +288,12 @@ def compare(outcomes: Sequence[Outcome]) -> str:
 
 # ---- 最新一期选股 -----------------------------------------------------------------------
 
-def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None) -> pd.DataFrame:
-    """某个交易日收盘后（默认最新一天）的选股清单：下一个交易日开盘买入的候选。"""
+def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None,
+                 held: Sequence[str] = ()) -> pd.DataFrame:
+    """某个交易日收盘后（默认最新一天）的选股清单：下一个交易日开盘买入的候选。
+
+    held：手里已有的股票；策略带持仓缓冲时，排名还够的继续持有，其余列在 attrs["sell"] 里。
+    """
 
     day = day or data.last_date
     calendar = data.calendar
@@ -315,14 +321,15 @@ def latest_picks(data: PoolData, spec: StrategySpec, day: Optional[str] = None) 
     score = comp.score[r]
     ok = pool[r] & np.isfinite(score)
     n = int(ok.sum())
-    k = max(1, min(spec.top_n, int(n * 0.2))) if n else 0
-    cols = np.where(ok)[0]
-    order = cols[np.argsort(-score[cols], kind="stable")][:k]
+    held_cols = [col[s] for s in held if s in col]
+    order = _pick(score, ok, spec.top_n, 0.2, held_cols, spec.hold_ratio)
     close = m.panel.values["close"][r]
     frame = pd.DataFrame({"rank": np.arange(1, len(order) + 1), "symbol": [m.symbols[c] for c in order],
                           "score": score[order], "close": close[order]})
     for name, _ in spec.factors:
         frame[name] = FACTORS[name].compute(m)[r, order]
+    frame.insert(2, "action", ["继续持有" if s in set(held) else "买入" for s in frame["symbol"]])
     frame.attrs["day"] = day
+    frame.attrs["sell"] = [s for s in held if s not in set(frame["symbol"])]
     frame.attrs["pool"] = n
     return frame

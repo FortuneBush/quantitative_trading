@@ -47,6 +47,7 @@ class StrategySpec:
     freq: str = "W"                       # D | W | M：出信号的频率
     hold_days: int = 5
     top_n: int = 30
+    hold_ratio: Optional[float] = None    # 持仓缓冲：排名仍在股池前这个比例内就不换（只用于单笔在途的策略）
     timing: Optional[TimingRule] = None
     buy_gap_limit: Optional[float] = None
     tags: Tuple[str, ...] = field(default_factory=tuple)
@@ -69,6 +70,8 @@ class StrategySpec:
                 "持有 {} 个交易日后开盘卖".format(self.hold_days) if self.freq == "D" else "持有到下一个调仓日的次日开盘",
                 self.top_n, self.tranches, 1.0 / self.tranches),
         ]
+        if self.hold_ratio is not None:
+            parts.append("持仓缓冲：手里的股票排名仍在股池前 {:.0%} 就继续持有".format(self.hold_ratio))
         if self.timing:
             parts.append("择时：" + self.timing.describe())
         if self.buy_gap_limit is not None:
@@ -92,6 +95,11 @@ STRATEGIES: Dict[str, StrategySpec] = {s.name: s for s in [
         "因子先对对数市值回归取残差再合成，检验反转收益是不是只来自小盘股。",
         REVERSAL, neutralize_size=True, tags=("反转", "周频", "市值中性")),
     StrategySpec(
+        "reversal_buffer_w", "周频反转组合（市值中性 + 持仓缓冲）",
+        "市值中性的反转分数买前 50 只，排名掉出股池前 30% 才卖。反转的收益主要来自避开最差的两三组，"
+        "最好的几组之间差别很小，所以不必每周追着最高分换股。参数只用 2015-2022 研发段选定。",
+        REVERSAL, neutralize_size=True, top_n=50, hold_ratio=0.3, tags=("反转", "周频", "市值中性", "低换手")),
+    StrategySpec(
         "reversal_timing_w", "周频反转组合 + 均线择时",
         "等权全 A 在 60 日均线之上时半仓、之下时满仓（历史上均线下方下一周收益更高、反转更强）。",
         REVERSAL, timing=TimingRule(above=0.5, below=1.0), tags=("反转", "周频", "择时")),
@@ -102,8 +110,8 @@ STRATEGIES: Dict[str, StrategySpec] = {s.name: s for s in [
         freq="D", hold_days=2, top_n=10, buy_gap_limit=0.07, tags=("反转", "日频", "半仓滚动")),
     StrategySpec(
         "small_illiquid_w", "周频小市值 + 非流动性",
-        "总市值越小、Amihud 非流动性越大越好；换手最低的一类，最低佣金和整手的影响要看清楚。",
-        (("size", -1), ("amihud_20", 1)), tags=("规模", "流动性", "周频")),
+        "流通市值越小、Amihud 非流动性越大越好；换手最低的一类，最低佣金和整手的影响要看清楚。",
+        (("float_size", -1), ("amihud_20", 1)), tags=("规模", "流动性", "周频")),
     StrategySpec(
         "trend_w", "周频趋势跟随（对照）",
         "均线多头、接近一年高点、中期涨幅大的股票。单因子评估里这些方向是负的，用来对照。",
