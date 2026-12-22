@@ -126,3 +126,21 @@ def test_unreachable_desk_is_reported(gate):
     desk.shutdown()
     desk.server_close()
     assert call("GET", "/api/live", Cookie=token)[0] == 502
+
+
+def test_open_mode_is_read_only(gate, tmp_path):
+    _, _, seen, _, _, desk = gate
+    front = ThreadingHTTPServer(("127.0.0.1", 0), gateway.make_handler(gateway.Guard(tmp_path / "none.json"), desk.server_address[1], public=True))
+    threading.Thread(target=front.serve_forever, daemon=True).start()
+
+    def status(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", front.server_address[1], timeout=10)
+        conn.request(method, path, body=body, headers={"Host": HOST, "Origin": ORIGIN, "Content-Type": "application/json"})
+        code = conn.getresponse().status
+        conn.close()
+        return code
+
+    assert status("GET", "/") == 200 and status("GET", "/api/paper") == 200 and status("GET", "/login") == 303
+    assert status("POST", "/api/watchlist", "{}") == 403 and status("DELETE", "/api/watchlist") == 501
+    assert [s[0] for s in seen] == ["GET", "GET"]                                # 写请求到不了界面
+    front.shutdown()

@@ -2,6 +2,7 @@
 
 * 界面本身没有登录，绝不能直接对外发布；对外只发布本网关，而本网关也只绑定 127.0.0.1；
 * 没设密码时一律拒绝。密码由使用者自己输入，磁盘上只存 scrypt 哈希（用户目录，不在仓库里）；
+* `--open` 是免密码模式：任何人都能看，但只读，改不了自选股名单；
 * 登录后发带签名的 Cookie，重设密码会让所有已登录设备失效；输错密码按来源和总量限次。
 """
 
@@ -107,7 +108,7 @@ class Guard:
 
 
 # ---- 转发 ----
-def make_handler(guard: Guard, upstream: int) -> type:
+def make_handler(guard: Guard, upstream: int, public: bool = False) -> type:
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version, timeout = "QuantDesk", "", 30
 
@@ -152,6 +153,8 @@ def make_handler(guard: Guard, upstream: int) -> type:
 
         def do_GET(self) -> None:  # noqa: N802
             path = urlsplit(self.path).path
+            if public:
+                return self._redirect("/") if path == "/login" else self._forward()
             if not guard.ready:
                 return self._page(503, "还没有设置访问密码，暂不开放。")
             if self._signed_in():
@@ -163,6 +166,8 @@ def make_handler(guard: Guard, upstream: int) -> type:
         do_HEAD = do_GET
 
         def do_POST(self) -> None:  # noqa: N802
+            if public:
+                return self._json(403, "公网访问是只读的，请在电脑上修改")
             if urlsplit(self.headers.get("Origin", "")).netloc != self.headers.get("Host"):   # 浏览器的 POST 都带 Origin；没有也拒绝
                 return self._json(403, "只接受同源请求")
             body = self._body()
@@ -229,6 +234,7 @@ def keep_tunnel(alias: str, port: int) -> None:
 def main(argv: Any = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m q_platform.web.gateway", description="研究台公网入口的登录网关（只绑定 127.0.0.1）")
     parser.add_argument("--set-password", action="store_true", help="设置或更换访问密码，然后退出")
+    parser.add_argument("--open", action="store_true", help="免密码、只读：任何知道链接的人都能看")
     parser.add_argument("--port", type=int, default=8898)
     parser.add_argument("--upstream", type=int, default=8899, help="界面在本机的端口")
     parser.add_argument("--ssh", metavar="别名", help="上游端口没有监听时，用这个 SSH 别名建立转发")
@@ -247,11 +253,11 @@ def main(argv: Any = None) -> int:
         print("已保存，立即生效；之前登录过的设备需要重新登录。")
         return 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", filename=args.log, encoding="utf-8" if args.log else None)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(Guard(), args.upstream))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(Guard(), args.upstream, args.open))
     server.daemon_threads = True
     if args.ssh:
         threading.Thread(target=keep_tunnel, args=(args.ssh, args.upstream), daemon=True).start()
-    LOG.info("网关在 http://127.0.0.1:%d，转发到 %d", args.port, args.upstream)
+    LOG.info("网关在 http://127.0.0.1:%d，转发到 %d，%s", args.port, args.upstream, "免密码只读" if args.open else "需要密码")
     server.serve_forever()
     return 0
 

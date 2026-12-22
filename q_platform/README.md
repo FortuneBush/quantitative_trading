@@ -393,17 +393,18 @@ ssh -N -L 8899:127.0.0.1:8899 8x-5090                 # 在本机转发端口，
 
 ### 在手机上从公网访问
 
-界面没有登录，不能直接发布。对外只发布登录网关 `q_platform/web/gateway.py`：外网 → Tailscale Funnel（TLS）→ 网关（密码、限次、同源校验）→ SSH 转发 → 界面。
+界面没有登录，不能直接发布。对外只发布登录网关 `q_platform/web/gateway.py`：外网 → Tailscale Funnel（TLS）→ 网关（免密码只读，或密码登录）→ SSH 转发 → 界面。
 在本机（Windows）的 `q_platform` 目录下：
 
 ```powershell
-..\.venv\Scripts\python.exe -m q_platform.web.gateway --set-password   # 设置或更换密码；没设时网关一律返回 503
-..\.venv\Scripts\python.exe -m q_platform.web.gateway --ssh 8x-5090     # 启动网关（8898），SSH 转发断了会自动重连
+..\.venv\Scripts\python.exe -m q_platform.web.gateway --open --ssh 8x-5090   # 免密码只读（目前在用）；SSH 转发断了会自动重连
+..\.venv\Scripts\python.exe -m q_platform.web.gateway --ssh 8x-5090          # 或者：要密码，登录后可以改自选股
+..\.venv\Scripts\python.exe -m q_platform.web.gateway --set-password         # 设置或更换密码；密码模式下没设时一律返回 503
 tailscale funnel --bg --https=8443 http://127.0.0.1:8898                # 发布；443 端口留给别的服务
 tailscale funnel --https=8443 off                                       # 停止发布
 ```
 
-密码只以 scrypt 哈希存在用户目录的 `.quant-desk/gateway.json`；换密码会让已登录的设备全部退出。电脑关机、睡眠或网关没启动时链接打不开。
+免密码时任何知道链接的人都能看到全部页面，包括模拟盘持仓；自选股只能在电脑上改。密码只以 scrypt 哈希存在用户目录的 `.quant-desk/gateway.json`；换密码会让已登录的设备全部退出。电脑关机、睡眠或网关没启动时链接打不开。
 
 更新因子页：`python -m q_platform.factors eval --start 2015-01-01 --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md`。
 
