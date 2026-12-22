@@ -271,7 +271,8 @@ python -m q_platform.factors eval --base csi1000_proxy --neutralize --factors mo
 python -m q_platform.strategy list                                        # 内置策略
 python -m q_platform.strategy --cache data/cache run --all                # 全部回测，报告在 data/strategy/<策略>/
 python -m q_platform.strategy run --strategy reversal_neutral_w --capital 300000 --slippage 0.002
-python -m q_platform.strategy picks --strategy reversal_neutral_w         # 最新交易日收盘后的选股清单
+python -m q_platform.strategy picks --strategy reversal_buffer_w          # 最新交易日收盘后的选股清单
+python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,000001   # 手里有哪些：标出继续持有的和该卖的
 ```
 
 **执行口径**（`backtest.py`，逐日记账，现金 + 持仓 = 净值）：
@@ -280,7 +281,10 @@ python -m q_platform.strategy picks --strategy reversal_neutral_w         # 最�
   每天出信号、持有 2 天、每笔半仓，就是"半仓滚动"。
 - 选股数不超过当天股池的 20%；次日停牌、开盘涨停（或开盘涨幅超过上限）买不进，不递补。
 - 到期停牌或开盘跌停卖不出，顺延到下一个能卖的开盘；之后再无成交（退市）按最后收盘价了结并提示。
-- 仍被选中的股票直接续持，不卖出再买回；市值偏离等权目标超过 ±25% 才减仓或加仓。
+- 仍被选中的股票直接续持，不卖出再买回（涨停开盘、停牌也不影响）；市值偏离等权目标超过 ±25% 才减仓或加仓。
+- 可选持仓缓冲 `hold_ratio`：手里的股票排名仍在股池前这个比例内就继续拿，掉出去才换。
+- 市值中性统一用**流通市值**：退市股没有总市值，用总市值会把它们自动排除，等于提前知道谁会退市。
+- 有值的因子权重不到 80% 的股票不打分（否则长期停牌后复牌的股票会凭个别因子排到最前面）。
 - 不复权开盘价整手买入，后复权价估值；成本按每笔成交额：佣金万 2.5（单笔最低 5 元）、
   卖出印花税（2023-08-28 前 1‰、之后 0.5‰）、过户费，可加滑点做压力测试。
 - 零成本、1 股一手、不留调仓容差时，引擎净值与"每期选中股票等权前瞻收益连乘"一致（有单测）。
@@ -297,10 +301,17 @@ python -m q_platform.strategy picks --strategy reversal_neutral_w         # 最�
 | `reversal_w` | 偏离 60 日均线、最大单日涨幅、20 日涨幅、波动、换手越小越好，等权合成，每周买前 30 只 |
 | `reversal_ic_w` | 同上，权重和方向只用当时已兑现的历史 IC 决定 |
 | `reversal_neutral_w` | 同上，先做市值中性 |
+| `reversal_buffer_w` | 市值中性的反转分数买前 50 只，排名掉出股池前 30% 才卖 |
 | `reversal_timing_w` | 同 `reversal_w`，等权全 A 在 60 日均线之上时半仓 |
 | `half_roll_d` | 日频半仓滚动：短期跌幅大、近期没有暴涨的 10 只，持有 2 天 |
 | `small_illiquid_w` | 小市值 + 非流动性 |
 | `trend_w` | 趋势跟随（对照） |
+
+**`reversal_buffer_w` 是怎么来的**：研发段里反转分数最好的四组收益几乎一样，差距全在最差的两三组，所以不必每周追最高分换股。
+持股数（30 / 50 / 100）和缓冲（无 / 30% / 50% / 70%）只在 2015-2022 上比较，要求前后两半信息比率都为正、相邻参数也稳，选定并提交后才跑 2023 年以后。
+结果（到 2026-12-15）：年化 +15.9%，最大回撤 -45%，年换手 6.7 倍；2023 年以后每年跑赢股池等权 6.8%，信息比率 0.46，
+但 t 值只有 0.9，统计上不能排除是运气。单边滑点 0.2% 或本金 10 万元时，信息比率降到 0.26，低于门槛。
+2023 年以后的数据在此之前已经被其他策略看过，反转这个方向本身也是看过全样本定的；真正的检验只能靠之后的新数据。
 
 `fixed` 权重的方向是看过 2015-2026 全样本的单因子结果定的，留出段并不完全"没见过"；`reversal_ic_w` 是不借用事后信息的版本。
 回测是日线近似：开盘价成交、不计盘口冲击，小市值和低流动性股票上会明显高估可实现的收益。
