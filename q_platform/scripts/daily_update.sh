@@ -98,6 +98,11 @@ step universe $PY scripts/refresh_stock_universe.py --output data/stocks_current
 EXTRA=(--no-valuation); [[ "$WEEKLY" == 1 ]] && EXTRA=(--financial-refresh)
 step market $PY -m q_platform.data.backfill --db "$DB" --universe data/stocks_current.csv \
     --incremental --end "$TARGET" --workers 12 --passes 3 "${EXTRA[@]}"
+# 周度：分红送转（刷新最近 6 个报告期）；新退市而又没有财报的股票
+if [[ "$WEEKLY" == 1 ]]; then
+    step dividends $PY -m q_platform.data.dividends --db "$DB"
+    step delisted $PY -m q_platform.data.delisted --db "$DB"
+fi
 step clean_rest $PY -m q_platform.clean build
 step report bash -c "$PY -m q_platform.clean report > data/logs/clean_report-$TARGET.txt"
 

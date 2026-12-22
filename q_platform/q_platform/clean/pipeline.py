@@ -58,6 +58,8 @@ def raw_fingerprints(raw: sqlite3.Connection, symbols: Optional[Sequence[str]] =
         queries.append("SELECT symbol, COUNT(*), MAX(start_date), MAX(COALESCE(end_date, '-')) FROM st_periods{} GROUP BY symbol")
     if _table_exists(raw, "st_coverage"):
         queries.append("SELECT symbol, COUNT(*), MIN(start_date), MAX(end_date) FROM st_coverage{} GROUP BY symbol")
+    if _table_exists(raw, "share_capital"):
+        queries.append("SELECT symbol, COUNT(*), MAX(report_date), TOTAL(shares) FROM share_capital{} GROUP BY symbol")
     for sql in queries:
         for row in raw.execute(sql.format(where), params):
             parts.setdefault(row[0], []).append("|".join(
@@ -78,6 +80,18 @@ def _intervals(raw: sqlite3.Connection, table: str, batch: Sequence[str]) -> Dic
     for symbol, start, end in rows:
         out.setdefault(symbol, []).append((start, end))
     return out
+
+
+def _capital_samples(capital: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
+    """没有估值样本的股票（退市股）：用报表里的股本 × 报告期末最近的收盘价当总市值样本（亿元）。"""
+
+    left = capital.rename(columns={"report_date": "trade_date"}).sort_values("trade_date")
+    dates = bars["trade_date"].to_numpy()
+    at = np.searchsorted(dates, left["trade_date"].to_numpy(), side="right") - 1
+    # 上市前的报告期没有价格；期末之后股票已经停止交易的报告期没有意义
+    left, at = left[at >= 0], at[at >= 0]
+    close = bars["close"].to_numpy(dtype="float64")[at]
+    return pd.DataFrame({"trade_date": left["trade_date"].to_numpy(), "total_mv": left["shares"].to_numpy(dtype="float64") * close / 1e8})
 
 
 def _clean_symbol(symbol: str, meta: Dict[str, Any], bars: pd.DataFrame, samples: Optional[pd.DataFrame],
@@ -163,6 +177,12 @@ def build(
                 "ORDER BY symbol, trade_date".format(marks), raw, params=batch)
             bar_groups = dict(tuple(bars.groupby("symbol", sort=False)))
             sample_groups = dict(tuple(samples.groupby("symbol", sort=False)))
+            if _table_exists(raw, "share_capital"):
+                capital = pd.read_sql_query("SELECT symbol, report_date, shares FROM share_capital WHERE symbol IN ({}) ORDER BY symbol, report_date"
+                                            .format(marks), raw, params=batch)
+                for symbol, group in capital.groupby("symbol", sort=False):
+                    if symbol not in sample_groups and symbol in bar_groups:
+                        sample_groups[symbol] = _capital_samples(group, bar_groups[symbol])
             periods, coverage = _intervals(raw, "st_periods", batch), _intervals(raw, "st_coverage", batch)
             frames, issues, states = [], [], []
             for symbol in batch:

@@ -491,6 +491,7 @@ class AkShareFetcher(BaseFetcher):
         if {"equity_attr", "_paid_in_capital"} <= set(merged.columns):
             capital = merged["_paid_in_capital"]
             merged["bvps"] = merged["equity_attr"] / capital.where(capital > 0)
+        capital = merged.set_index("report_date").reindex(columns=["_paid_in_capital"])["_paid_in_capital"].dropna()
         merged["report_type"] = merged["report_date"].map(self._infer_report_type)
         merged["symbol"] = str(symbol).zfill(6)
         merged["is_preliminary"] = 0
@@ -502,7 +503,9 @@ class AkShareFetcher(BaseFetcher):
         for col in cols:
             if col not in merged.columns:
                 merged[col] = None
-        return merged[cols].sort_values("report_date").reset_index(drop=True)
+        result = merged[cols].sort_values("report_date").reset_index(drop=True)
+        result.attrs["share_capital"] = {day: float(value) for day, value in capital.items()}   # 总股本（股），退市股补总市值用
+        return result
 
     @staticmethod
     def _to_iso_date(value: Any) -> str:
