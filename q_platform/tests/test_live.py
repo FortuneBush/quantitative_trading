@@ -185,3 +185,19 @@ def test_quote_feed_puts_watched_first_and_keeps_old_quotes_when_a_batch_fails()
     assert q.loc["600000", "price"] == 10.1 and q.loc["600007", "price"] == 10.5
     feed.at["600000"] -= 1000
     assert feed.snapshot(900)[1] == 0.9                                      # 太旧的不用
+
+
+def test_quotes_survive_a_restart(tmp_path):
+    path = tmp_path / "quotes.json"
+    old = live.QuoteFeed(["600001", "600002"], lambda: [])
+    for r in live.parse_quotes(quote("600001", "甲", 11.0, 10.0) + ";" + quote("600002", "乙", 9.5, 10.0)):
+        old.rows[r[0]], old.at[r[0]] = r, 1e9
+    old.indices = [{"code": "sh000001"}]
+    old.save(path)
+    new = live.QuoteFeed(["600001", "600002"], lambda: [])
+    new.restore(path)
+    assert new.rows == old.rows and new.at == old.at and new.indices == old.indices
+    path.write_text("坏的", encoding="utf-8")
+    new.restore(path)
+    assert new.rows == {}
+    new.restore(tmp_path / "none.json")

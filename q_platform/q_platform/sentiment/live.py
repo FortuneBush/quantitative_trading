@@ -168,6 +168,27 @@ class QuoteFeed:
         frame["pct"] = frame["price"] / frame["prev"] - 1
         return frame, len(frame) / max(1, len(self.symbols))
 
+    def save(self, path: Path) -> None:
+        with self.lock:
+            body = json.dumps({"rows": list(self.rows.values()), "at": self.at, "indices": self.indices}, ensure_ascii=False)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(body, encoding="utf-8")
+        temporary.replace(path)
+
+    def restore(self, path: Path) -> None:
+        """重启后先用上次的报价，不必等三分钟；取到新的会逐批覆盖。"""
+
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            self.rows = {r[0]: tuple(r) for r in body["rows"] if len(r) == len(QUOTE_COLUMNS)}
+            self.at = {s: float(body["at"][s]) for s in self.rows}
+            self.indices = body["indices"]
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError) as exc:
+            LOG.warning("上次的报价读不出来，忽略：%s", str(exc)[:100])
+            self.rows, self.at = {}, {}
+
     def run(self, active: Callable[[], bool], every: float) -> None:
         while True:
             began = time.time()
@@ -412,6 +433,7 @@ class Live:
         self.last: Dict[str, float] = {}
         self.status: Dict[str, str] = {}
         self.feed = QuoteFeed(sorted(self.board.names), lambda: sorted(watch_list()))
+        self.feed.restore(out / "quotes.json")
         self.quotes: Optional[pd.DataFrame] = None
         self.coverage = 0.0
         self.pulse: Optional[Dict[str, float]] = None
@@ -440,7 +462,8 @@ class Live:
         return "新增 {} 条{}".format(sum(v for v in got.values() if not isinstance(v, str)), "，{}失败".format("、".join(bad)) if bad else "")
 
     def _quotes(self) -> str:
-        q, self.coverage = self.feed.snapshot(900 if in_session(store.now(), self.board.calendar) else 86400)
+        trading = in_session(store.now(), self.board.calendar)
+        q, self.coverage = self.feed.snapshot(900 if trading else 12 * 86400)                 # 收盘后、周末和长假显示最后一次的盘面
         if q.empty:
             raise RuntimeError("还没有取到报价")
         self.quotes = q
@@ -449,9 +472,12 @@ class Live:
             self.pulse = None
             return note + "，不足八成，暂不统计全市场"
         self.pulse = pulse_of(q)
-        with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO pulse VALUES (?,?,?,?,?,?,?)", (store.stamp(),) + tuple(
-                self.pulse[k] for k in ("up_ratio", "median", "limit_up", "limit_down", "broken", "amount")))
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.feed.save(self.out / "quotes.json")
+        if trading:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO pulse VALUES (?,?,?,?,?,?,?)", (store.stamp(),) + tuple(
+                    self.pulse[k] for k in ("up_ratio", "median", "limit_up", "limit_down", "broken", "amount")))
         return note
 
     def _notices(self) -> str:
