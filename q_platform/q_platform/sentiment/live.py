@@ -443,7 +443,7 @@ class Live:
         except Exception as exc:  # noqa: BLE001 - 单个来源失败不影响其他
             self.status[label] = "{} 失败".format(began)
             LOG.warning("%s 失败: %s", label, str(exc)[:200])
-            self.last[name] = time.time() - EVERY.get(name, 0) + 60               # 一分钟后再试，不等整个周期
+            self.last[name] = time.time() - EVERY.get(name, 0) * 2 / 3            # 过三分之一个周期就重试
         else:
             self.last[name] = time.time()
         self.publish()
