@@ -100,6 +100,11 @@ STRATEGIES: Dict[str, StrategySpec] = {s.name: s for s in [
         "最好的几组之间差别很小，所以不必每周追着最高分换股。参数只用 2015-2022 研发段选定。",
         REVERSAL, neutralize_size=True, top_n=50, hold_ratio=0.3, tags=("反转", "周频", "市值中性", "低换手")),
     StrategySpec(
+        "reversal_small_w", "周频反转组合（10 万本金版）",
+        "和 reversal_buffer_w 同一个分数，只买 25 只，排名掉出股池前 50% 才卖。10 万元分到 50 只时每只才 2000 元，"
+        "最低 5 元佣金和整手限制太吃亏。持股数和缓冲按 10 万本金、只用 2015-2022 研发段选定。",
+        REVERSAL, neutralize_size=True, top_n=25, hold_ratio=0.5, tags=("反转", "周频", "市值中性", "低换手", "小资金")),
+    StrategySpec(
         "reversal_timing_w", "周频反转组合 + 均线择时",
         "等权全 A 在 60 日均线之上时半仓、之下时满仓（历史上均线下方下一周收益更高、反转更强）。",
         REVERSAL, timing=TimingRule(above=0.5, below=1.0), tags=("反转", "周频", "择时")),

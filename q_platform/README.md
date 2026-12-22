@@ -302,6 +302,7 @@ python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,0
 | `reversal_ic_w` | 同上，权重和方向只用当时已兑现的历史 IC 决定 |
 | `reversal_neutral_w` | 同上，先做市值中性 |
 | `reversal_buffer_w` | 市值中性的反转分数买前 50 只，排名掉出股池前 30% 才卖 |
+| `reversal_small_w` | 同一个分数的 10 万本金版：只买 25 只，排名掉出前 50% 才卖 |
 | `reversal_timing_w` | 同 `reversal_w`，等权全 A 在 60 日均线之上时半仓 |
 | `half_roll_d` | 日频半仓滚动：短期跌幅大、近期没有暴涨的 10 只，持有 2 天 |
 | `small_illiquid_w` | 小市值 + 非流动性 |
@@ -321,7 +322,7 @@ python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,0
 `q_platform/paper` 用冻结的信号和真实行情逐日记账，检验策略在没见过的数据上的表现。只做研究记录，不连接券商、不下单。
 
 ```bash
-python -m q_platform.paper create --strategy reversal_buffer_w --capital 300000   # 开户，默认从最近一个调仓日开始
+python -m q_platform.paper create --strategy reversal_small_w --capital 100000   # 开户，默认从最近一个调仓日开始
 python -m q_platform.paper update                                                 # 补信号、记账、写报告 data/paper/<账户>.md
 python -m q_platform.paper status
 ```
