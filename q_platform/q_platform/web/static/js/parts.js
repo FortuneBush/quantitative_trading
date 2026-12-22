@@ -13,7 +13,7 @@ export function distribution(live, height = 210) {
   const p = live.pulse;
   return chart(height, () => ({ ...base({ grid: { left: 0, right: 0, top: 24, bottom: 0 } }),
     tooltip: { ...base().tooltip, axisPointer: { type: 'shadow', shadowStyle: { color: css('shade') } }, formatter: x => `${x[0].name}<br><b>${x[0].value} 只</b>` },
-    xAxis: { ...axisX(live.bins, { label: { interval: 0, fontSize: 11, lineHeight: 14, formatter: s => s.replace('~', '\n~') } }), boundaryGap: true }, yAxis: { type: 'value', show: false },
+    xAxis: { ...axisX(live.bins, { label: { interval: 0, fontSize: 11, lineHeight: 14, formatter: s => s.replace('~', '\n至') } }), boundaryGap: true }, yAxis: { type: 'value', show: false },
     series: [{ type: 'bar', barCategoryGap: '18%', label: { show: true, position: 'top', color: css('ink-2'), fontSize: 11 }, data: p.dist.map((v, i) => ({ value: v, itemStyle: { color: i < 5 ? css('down') : i > 5 ? css('up') : css('mid'), opacity: i === 5 ? 1 : .55 + .45 * Math.abs(i - 5) / 5, borderRadius: [3, 3, 0, 0] } })) }] }));
 }
 export function themeList(items, count) {
