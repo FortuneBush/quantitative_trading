@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from q_platform.factors.library import FACTORS, PANEL_FIELDS, MarketData
+from q_platform.factors.library import FACTORS, MarketData, fields_for
 from q_platform.factors.timing import signals as timing_signals
 from q_platform.strategy import metrics
 from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
@@ -92,7 +92,7 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     lookback = max(FACTORS[n].lookback for n, _ in spec.factors) + TIMING_WARMUP
     first = calendar[max(0, position[trading[0]] - lookback)]
     log("{}：加载 {} ~ {} 行情…".format(spec.name, first, end))
-    m = MarketData(data.panel(first, end, list(PANEL_FIELDS) + ["down_limit"]))
+    m = MarketData(data.panel(first, end, fields_for([n for n, _ in spec.factors], "down_limit")))
     row = {d: i for i, d in enumerate(m.dates)}
     col = {s: i for i, s in enumerate(m.symbols)}
 
@@ -324,7 +324,7 @@ def score_on(data: PoolData, spec: StrategySpec, day: str):
     history = 60 if spec.weighting == "fixed" else 400
     lookback = max(FACTORS[n].lookback for n, _ in spec.factors) + TIMING_WARMUP + history
     first = calendar[max(0, position[day] - lookback)]
-    m = MarketData(data.panel(first, day, list(PANEL_FIELDS) + ["down_limit"]))
+    m = MarketData(data.panel(first, day, fields_for([n for n, _ in spec.factors], "down_limit")))
     row = {d: i for i, d in enumerate(m.dates)}
     col = {s: i for i, s in enumerate(m.symbols)}
     if spec.weighting == "ic":

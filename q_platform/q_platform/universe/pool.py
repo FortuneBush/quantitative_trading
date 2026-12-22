@@ -39,6 +39,9 @@ RANK_FIELDS = {"turnover": "换手率", "amount": "成交额", "float_mv": "流�
 _CLEAN_FIELDS = {"st_like", "st_src", "days_listed", "flag", "turnover", "float_mv", "total_mv", "adj_factor", "ret",
                  "gap_days", "pre_close", "up_limit", "down_limit", "limit_state", "one_word", "limit_pct"}
 _RAW_FIELDS = {"open", "high", "low", "close", "volume", "amount"}
+# 财务字段：fin_<fin_pit 列名>，取"当天已经可见的最新一期"；div_cash：当天除息的每股现金（税前，没有为 0）
+_FUND_FIELDS = {"fin_" + c for c in ("net_profit_attr_ttm", "net_profit_ttm", "operating_cf_ttm", "revenue_ttm", "equity_attr", "total_assets")} | {"div_cash"}
+REPORT_MAX_AGE_DAYS = 300                          # 报告期末距今超过这么久还没有新财报，视为没有财务数据（三季报最久用到次年 4 月底，约 212 天）
 SOURCE_PRIORITY = ("baostock", "csindex")          # 同一天有多个来源的指数名单时，按这个顺序取
 QUALITY_FLAGS = 1 | 2 | 4                          # 开高低收矛盾 / 成交均价异常 / 涨跌幅超限
 
@@ -170,7 +173,7 @@ class PoolData:
         给了 cache_dir 时，每个字段的宽表会缓存成 .npy，清洗库重建后自动失效。
         """
 
-        unknown = set(fields) - _CLEAN_FIELDS - _RAW_FIELDS
+        unknown = set(fields) - _CLEAN_FIELDS - _RAW_FIELDS - _FUND_FIELDS
         if unknown:
             raise ValueError("不支持的字段: {}".format(sorted(unknown)))
         dates = [d for d in self.calendar if start <= d <= end]
@@ -194,7 +197,44 @@ class PoolData:
                 values[name] = matrix
         for name in clean_needed + raw_needed:
             self._store(name, start, end, values[name])
+        fund = [f for f in fields if f in _FUND_FIELDS]                  # 不缓存：分红在原始库，清洗库的版本号管不到
+        if "div_cash" in fund:
+            values["div_cash"] = self._dividends(dates)
+        if any(f != "div_cash" for f in fund):
+            values.update(self._reports([f for f in fund if f != "div_cash"], dates))
         return Panel(dates, list(self.symbols), {f: values[f] for f in fields}, present)
+
+    def _reports(self, fields: Sequence[str], dates: Sequence[str]) -> Dict[str, np.ndarray]:
+        """每个（日期, 股票）取可用日严格早于当天的最新一期财报；最新一期缺这个科目就是 NaN，不退回旧报告。"""
+
+        frame = pd.read_sql_query("SELECT symbol, avail_date, report_date, {} FROM main.fin_pit WHERE superseded = 0 AND avail_date < ? "
+                                  "ORDER BY symbol, avail_date, report_date".format(", ".join(f[4:] for f in fields)), self.conn, params=(dates[-1],))
+        frame["row"] = np.searchsorted(np.array(dates), frame["avail_date"].to_numpy(dtype=str), side="right")
+        frame["col"] = pd.Categorical(frame["symbol"], categories=self.symbols).codes
+        frame = frame[frame["col"] >= 0].drop_duplicates(["row", "col"], keep="last").reset_index(drop=True)
+        which = np.full((len(dates), len(self.symbols)), -1, dtype=np.int32)
+        which[frame["row"].to_numpy(), frame["col"].to_numpy()] = np.arange(len(frame))
+        which = np.maximum.accumulate(which, axis=0)                      # 同一只股票的行号随可用日递增
+        if frame.empty:
+            return {f: np.full(which.shape, np.nan, dtype="float32") for f in fields}
+        today = pd.to_datetime(pd.Series(dates)).to_numpy()[:, None]
+        age = (today - pd.to_datetime(frame["report_date"]).to_numpy()[which]) / np.timedelta64(1, "D")
+        usable = (which >= 0) & (age <= REPORT_MAX_AGE_DAYS)
+        return {f: np.where(usable, frame[f[4:]].to_numpy(dtype="float64")[which], np.nan).astype("float32") for f in fields}
+
+    def _dividends(self, dates: Sequence[str]) -> np.ndarray:
+        """每股现金分红记在除息日（停牌期间除息的记在当天那一行）；只算已经除息的，不用预案。"""
+
+        if "dividends" not in self._tables:
+            raise ValueError("原始库没有分红数据，先运行 python -m q_platform.data.dividends")
+        out = np.zeros((len(dates), len(self.symbols)), dtype="float32")
+        frame = pd.read_sql_query("SELECT symbol, ex_date, SUM(cash) cash FROM raw.dividends WHERE cash > 0 AND ex_date BETWEEN ? AND ? "
+                                  "GROUP BY symbol, ex_date", self.conn, params=(dates[0], dates[-1]))
+        cols = pd.Categorical(frame["symbol"], categories=self.symbols).codes
+        rows = np.searchsorted(np.array(dates), frame["ex_date"].to_numpy(dtype=str))
+        ok = cols >= 0
+        np.add.at(out, (rows[ok], cols[ok]), frame["cash"].to_numpy(dtype="float32")[ok])
+        return out
 
     def _scan(self, table: str, fields: Sequence[str], dates: Sequence[str], start: str, end: str):
         shape = (len(dates), len(self.symbols))

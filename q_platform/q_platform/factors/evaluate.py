@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from q_platform.factors.library import PANEL_FIELDS, Factor, MarketData, log_float_mv, resolve
+from q_platform.factors.library import Factor, MarketData, fields_for, log_float_mv, resolve
 from q_platform.factors.timing import signals
 from q_platform.universe.pool import PoolData, PoolSpec, build_pool, rebalance_dates
 
@@ -233,7 +233,7 @@ def run(
         last = data.calendar[min(len(data.calendar) - 1, position[block[-1]] + horizon + 1)]
         last = min(last, data.last_date)
         log("{} ~ {}：加载行情、计算股池…".format(block[0], block[-1]))
-        m = MarketData(data.panel(first, last, list(PANEL_FIELDS)))
+        m = MarketData(data.panel(first, last, fields_for([f.name for f in chosen])))
         pool_result = build_pool(data, spec, block)
         block_notes = [n for n in pool_result.notes if "ST 状态未知" not in n]     # 汇总后统一提示一次
         block_sizes = pool_result.diagnostics["final"].tolist()

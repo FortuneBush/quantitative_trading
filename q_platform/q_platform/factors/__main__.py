@@ -1,4 +1,4 @@
-"""命令行：``python -m q_platform.factors list|eval``。"""
+"""命令行：``python -m q_platform.factors list|eval|select``。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m q_platform.factors", description="量价因子评估")
+    parser = argparse.ArgumentParser(prog="python -m q_platform.factors", description="因子评估")
     parser.add_argument("--clean", default="data/clean.db")
     parser.add_argument("--cache", default="", help="宽表缓存目录（默认不缓存：分段评估每段的日期范围不同，缓存意义不大）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -28,6 +28,9 @@ def main(argv=None) -> int:
     ev.add_argument("--neutralize", action="store_true", help="对数市值中性")
     ev.add_argument("--out", default="data/factor_report.md")
     ev.add_argument("--checkpoint", default="data/factor_checkpoints", help="分段结果的断点目录；空字符串表示不保存")
+    se = sub.add_parser("select", help="按事先写死的规则筛选质量 / 估值 / 分红因子，只用 2015-2022（规则见 selection.py）")
+    se.add_argument("--out", default="data/factors/selection.md")
+    se.add_argument("--workers", type=int, default=8)
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -39,6 +42,16 @@ def main(argv=None) -> int:
     if args.command == "list":
         for factor in FACTORS.values():
             print("{:<16} {:<12} {:<8} {}".format(factor.name, factor.label, factor.family, factor.note))
+        return 0
+    if args.command == "select":
+        from q_platform.factors import selection
+
+        result = selection.study(args.clean, args.workers)
+        text = selection.report(result)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8")
+        Path(args.out).with_suffix(".json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        print(text)
         return 0
     spec = PoolSpec(base=args.base, rank_by=args.rank_by, top=args.top, min_days_listed=args.min_days,
                     boards=tuple(b for b in args.boards.split(",") if b) or None)

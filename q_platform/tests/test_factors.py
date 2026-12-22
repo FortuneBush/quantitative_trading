@@ -37,6 +37,11 @@ def make_panel(returns, *, factor=None, present=None, open_gap=0.0, seed=0):
         "total_mv": rng.uniform(1e9, 1e11, (n, k)), "float_mv": rng.uniform(1e9, 5e10, (n, k)),
         "up_limit": np.round(prev * 1.1, 2),
     }
+    # 财务字段按"每 60 天换一期财报"构造；分红每 100 天一次
+    for i, name in enumerate(("net_profit_attr_ttm", "net_profit_ttm", "operating_cf_ttm", "equity_attr", "total_assets")):
+        steps = np.random.default_rng(seed + 10 + i).uniform(1e8, 1e10, (n // 60 + 1, k))
+        values["fin_" + name] = steps[np.arange(n) // 60]
+    values["div_cash"] = np.where(np.arange(n)[:, None] % 100 == 50, 0.2, 0.0) * np.ones((1, k))
     values = {name: np.where(present, v, np.nan).astype("float32") for name, v in values.items()}
     return Panel(weekdays("2020-01-02", n), ["{:06d}".format(600000 + i) for i in range(k)], values, present)
 
