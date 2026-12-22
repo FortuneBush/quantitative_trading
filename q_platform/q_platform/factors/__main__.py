@@ -36,6 +36,7 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     from q_platform.factors import FACTORS, report, run
+    from q_platform.factors import selection
     from q_platform.factors.evaluate import as_json
     from q_platform.universe import PoolData, PoolSpec
 
@@ -44,20 +45,24 @@ def main(argv=None) -> int:
             print("{:<16} {:<12} {:<8} {}".format(factor.name, factor.label, factor.family, factor.note))
         return 0
     if args.command == "select":
-        from q_platform.factors import selection
-
         result = selection.study(args.clean, args.workers)
+        result.update(selection.backtest(args.clean, result["chosen"]))
         text = selection.report(result)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8")
         Path(args.out).with_suffix(".json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         print(text)
         return 0
+    names = [f for f in args.factors.split(",") if f]
+    if not names and args.end > selection.DEV_END:
+        # 这几个因子还没看过 2023 年以后的结果，留给以后的正式检验；要看就点名，并登记到 EXTRA_TRIALS
+        names = [n for n in FACTORS if n not in selection.CANDIDATES]
+        print("默认不评估 {}：它们的留出段还没用过".format("、".join(selection.CANDIDATES)))
     spec = PoolSpec(base=args.base, rank_by=args.rank_by, top=args.top, min_days_listed=args.min_days,
                     boards=tuple(b for b in args.boards.split(",") if b) or None)
     with PoolData(args.clean, cache_dir=args.cache or None) as data:
         outcome = run(data, start=args.start, end=args.end, spec=spec,
-                      factors=[f for f in args.factors.split(",") if f] or None, freq=args.freq,
+                      factors=names or None, freq=args.freq,
                       horizon=args.horizon, neutralize=args.neutralize, checkpoint_dir=args.checkpoint or None)
     text = report(outcome)
     Path(args.out).write_text(text, encoding="utf-8")

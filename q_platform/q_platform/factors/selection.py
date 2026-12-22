@@ -165,6 +165,45 @@ def candidates(chosen: Sequence[str]) -> List[Any]:
     ] if picked else []
 
 
+def _backtest(job: Tuple[str, Tuple[str, ...], int]) -> Dict[str, Any]:
+    clean_path, chosen, which = job
+    from q_platform.strategy import metrics
+    from q_platform.strategy.runner import run_strategy
+
+    spec = candidates(chosen)[which]
+    with PoolData(clean_path) as data:
+        end = [d for d in data.calendar if d <= "2022-12-31"][-1]
+        o = run_strategy(data, spec, start="2015-01-01", end=end, capital=100_000.0, log=lambda _m: None)
+    if "留出段" in o.summary or o.returns.index[-1] > "2022-12-31":
+        raise RuntimeError("研发段回测不能包含留出段")
+    dev = o.summary["研发段"]
+    years = metrics.yearly(o.returns, o.benchmarks[["股池等权"]])
+    return {"name": spec.name, "label": spec.label, "annual_return": dev["annual_return"], "max_drawdown": dev["max_drawdown"], "sharpe": dev["sharpe"],
+            "excess_annual": dev["vs 股池等权"]["excess_annual"], "info_ratio": dev["vs 股池等权"]["info_ratio"], "t_stat": dev["vs 股池等权"]["t_stat"],
+            "yearly_excess": {str(y): float(v) for y, v in years["excess"].items()}}
+
+
+def decide(portfolios: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    best = max(portfolios, key=lambda p: p["info_ratio"], default=None)
+    if best is None:
+        return {"winner": None, "decision": "没有因子入选，不组成策略"}
+    if not best["info_ratio"] >= MIN_DEV_INFO_RATIO:
+        return {"winner": None, "decision": "研发段信息比率最高只有 {:.2f}，不到 {}，不看留出段".format(best["info_ratio"], MIN_DEV_INFO_RATIO)}
+    return {"winner": best["name"], "decision": "{} 可以看一次留出段".format(best["label"])}
+
+
+def backtest(clean_path: str, chosen: Sequence[str]) -> Dict[str, Any]:
+    """两个候选组合只在研发段回测，按规则决定要不要看留出段。"""
+
+    jobs = [(str(clean_path), tuple(chosen), i) for i in range(len(candidates(chosen)))]
+    if jobs:
+        with ProcessPoolExecutor(max_workers=len(jobs)) as pool:
+            portfolios = list(pool.map(_backtest, jobs))
+    else:
+        portfolios = []
+    return dict(decide(portfolios), portfolios=portfolios)
+
+
 def report(s: Dict[str, Any]) -> str:
     lines = ["# 质量 / 估值 / 分红因子筛选", "",
              "- 只用 {} ~ {} 年；每月调仓、持有 {} 个交易日、流通市值中性；t 值要求 ≥ {:.2f}".format(s["years"][0], s["years"][1], HORIZON, s["critical_t"]),
@@ -182,4 +221,11 @@ def report(s: Dict[str, Any]) -> str:
     names = list(s["correlation"])
     lines += ["", "## 截面相关", "", "| | " + " | ".join(names) + " |", "| --- |" + " ---: |" * len(names)]
     lines += ["| {} | {} |".format(a, " | ".join("{:.2f}".format(s["correlation"][a][b]) for b in names)) for a in names]
+    if "decision" in s:
+        lines += ["", "## 组合（只用研发段，10 万本金，计滑点）", "", "**{}。**".format(s["decision"]), "",
+                  "| 组合 | 年化 | 最大回撤 | 相对股池等权超额 | 信息比率 | t 值 |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
+        lines += ["| {label}（{name}） | {annual_return:+.1%} | {max_drawdown:.1%} | {excess_annual:+.1%} | {info_ratio:.2f} | {t_stat:.2f} |".format(**p)
+                  for p in s["portfolios"]]
+        lines += ["", "逐年超额："] + ["- {}：{}".format(p["label"], "，".join("{} {:+.0%}".format(y, v) for y, v in p["yearly_excess"].items()))
+                                  for p in s["portfolios"]]
     return "\n".join(lines) + "\n"

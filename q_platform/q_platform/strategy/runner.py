@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from q_platform.factors.library import FACTORS, MarketData, fields_for
+from q_platform.factors.selection import CANDIDATES
 from q_platform.factors.timing import signals as timing_signals
 from q_platform.strategy import metrics
 from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
@@ -40,9 +41,12 @@ class PassRules:
 
 
 def trial_count() -> int:
-    """看过留出段的方案总数：内置策略 + 登记过的参数变体 + 单因子（方向是看全样本结果定的）。"""
+    """看过留出段的方案总数：内置策略 + 登记过的参数变体 + 单因子（方向是看全样本结果定的）。
 
-    return len(STRATEGIES) + len(EXTRA_TRIALS) + len(FACTORS)
+    selection.CANDIDATES 只在研发段评估过，不算；哪天看了它们 2023 年以后的结果，就登记到 EXTRA_TRIALS。
+    """
+
+    return len(STRATEGIES) + len(EXTRA_TRIALS) + len(set(FACTORS) - set(CANDIDATES))
 
 
 @dataclass

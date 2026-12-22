@@ -147,7 +147,8 @@ class Api:
         return dict(found, **self._cached("nav:" + name, path.stat().st_mtime_ns, 1e9, build))
 
     def factors(self) -> Optional[Dict[str, Any]]:
-        return self._json("factors", "latest.json")
+        found = self._json("factors", "latest.json")
+        return dict(found, selection=self._json("factors", "selection.json")) if found else None
 
     def system(self) -> Dict[str, Any]:
         logs = sorted((self.data / "logs").glob("daily-????-??-??.log")) if (self.data / "logs").exists() else []

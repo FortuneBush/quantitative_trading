@@ -144,3 +144,15 @@ def test_selection_rules_and_candidates():
     one, two = selection.candidates(["bp"])
     assert one.factors == (("bp", 1),) and one.tranches == 1 and len(two.factors) == 6 and one.top_n == 25
     assert set(selection.CANDIDATES) <= set(FACTORS) and selection.critical_value() == pytest.approx(2.32, abs=0.01)
+
+
+def test_portfolio_decision_and_trial_count():
+    from q_platform.strategy.library import EXTRA_TRIALS, STRATEGIES
+    from q_platform.strategy.runner import trial_count
+
+    weak, strong = {"name": "a", "label": "甲", "info_ratio": 0.29}, {"name": "b", "label": "乙", "info_ratio": 0.31}
+    assert selection.decide([])["winner"] is None and selection.decide([weak])["winner"] is None
+    assert selection.decide([dict(weak, info_ratio=float("nan"))])["winner"] is None
+    assert selection.decide([weak, strong])["winner"] == "b"
+    # 没看过留出段的因子不计入试验次数
+    assert trial_count() == len(STRATEGIES) + len(EXTRA_TRIALS) + len(FACTORS) - len(selection.CANDIDATES)
