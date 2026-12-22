@@ -391,6 +391,20 @@ ssh -N -L 8899:127.0.0.1:8899 8x-5090                 # 在本机转发端口，
 远山默认是过去一年的成交额、上涨占比和涨停家数。滚出视野就停画；系统设置了减少动态效果时不播动画。
 字体用本机的思源宋体和思源黑体（较新的 Windows 11 自带），没有时退回系统宋体和黑体。
 
+### 在手机上从公网访问
+
+界面没有登录，不能直接发布。对外只发布登录网关 `q_platform/web/gateway.py`：外网 → Tailscale Funnel（TLS）→ 网关（密码、限次、同源校验）→ SSH 转发 → 界面。
+在本机（Windows）的 `q_platform` 目录下：
+
+```powershell
+..\.venv\Scripts\python.exe -m q_platform.web.gateway --set-password   # 设置或更换密码；没设时网关一律返回 503
+..\.venv\Scripts\python.exe -m q_platform.web.gateway --ssh 8x-5090     # 启动网关（8898），SSH 转发断了会自动重连
+tailscale funnel --bg --https=8443 http://127.0.0.1:8898                # 发布；443 端口留给别的服务
+tailscale funnel --https=8443 off                                       # 停止发布
+```
+
+密码只以 scrypt 哈希存在用户目录的 `.quant-desk/gateway.json`；换密码会让已登录的设备全部退出。电脑关机、睡眠或网关没启动时链接打不开。
+
 更新因子页：`python -m q_platform.factors eval --start 2015-01-01 --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md`。
 
 ## 数据更新（8x-5090 服务器）
