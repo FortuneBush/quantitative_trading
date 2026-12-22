@@ -1,10 +1,11 @@
-"""命令行：python -m q_platform.sentiment news | themes | industry | report | study
+"""命令行：python -m q_platform.sentiment news | themes | industry | report | study | fill
 
     python -m q_platform.sentiment news        # 快讯、人气榜、新闻联播（可以一天跑很多次）
     python -m q_platform.sentiment themes      # 题材成分快照（每天一次）
     python -m q_platform.sentiment industry    # 申万行业时点归属（偶尔更新）
     python -m q_platform.sentiment report      # 验证到期预测、生成日报 data/sentiment/<日期>.md
     python -m q_platform.sentiment study       # 历史检验
+    python -m q_platform.sentiment fill        # 用 5 分钟线补算最近几天缺失的盘中走势（采集程序会自动补，一般不用手动跑）
 """
 
 from __future__ import annotations
@@ -31,6 +32,9 @@ def main(argv=None) -> int:
     sub.add_parser("study", help="历史检验").add_argument("--save-model", action="store_true")
     watch = sub.add_parser("live", help="常驻采集快讯、公告和盘面（用 scripts/live.sh 启停）")
     watch.add_argument("--once", action="store_true", help="只跑一轮")
+    fill = sub.add_parser("fill", help="用 5 分钟线补算最近几天缺失的盘中走势")
+    fill.add_argument("--days", type=int, default=5, choices=range(1, 21), metavar="1~20")
+    fill.add_argument("--workers", type=int, default=16)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.command == "live":
@@ -39,6 +43,14 @@ def main(argv=None) -> int:
         live.run(args.db, args.clean, Path("data/live"), once=args.once, cache=args.cache)
         return 0
     conn = store.connect(args.db)
+    if args.command == "fill":
+        from q_platform.sentiment import intraday
+
+        try:
+            print("盘中走势补算：", intraday.fill(conn, args.clean, Path("data/live/quotes.json"), args.days, args.workers))
+            return 0
+        finally:
+            conn.close()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     failed = 0

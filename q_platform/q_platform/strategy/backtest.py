@@ -168,7 +168,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
                 limit_down = (not suspended) and np.isfinite(down[d, c]) and raw_open[d, c] <= down[d, c] + LIMIT_TOL
                 if not suspended and not limit_down:
                     value = t.units[i] * open_adj[d, c]
-                    fee = cost.sell_cost(value, day)
+                    fee = cost.sell_cost(value, day, raw_open[d, c])
                     cash += value - fee
                     sold += value
                     paid += fee
@@ -202,7 +202,6 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
             share = 1.0 if exposure is None else float(exposure.get(s, 1.0))
             target = nav_open * share / max(1, config.tranches)
             units_of = {int(c): float(u) for c, u in zip(carried_cols, carried_units)}
-            buy_rate = 1 + cost.commission_rate + cost.transfer_rate + cost.slippage_rate
             members = len(set(int(c) for c in buy_cols) | set(carried))
             if members and target > 0:
                 per = target / members
@@ -215,7 +214,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
                         lots = int((value - per) / (raw_open[d, c] * config.lot_size))
                         if lots > 0:
                             amount = lots * config.lot_size * raw_open[d, c]
-                            fee = cost.sell_cost(amount, day)
+                            fee = cost.sell_cost(amount, day, raw_open[d, c])
                             cash += amount - fee
                             sold += amount
                             paid += fee
@@ -232,6 +231,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
                         want = per - value
                     px = raw_open[d, c]
                     lot_value = px * config.lot_size
+                    buy_rate = 1 + cost.commission_rate + cost.transfer_rate + cost.slippage(px)
                     lots = int(want / (lot_value * buy_rate))
                     # 现金略少于目标时（取整、最低佣金）按现金能买的手数买，而不是整只放弃
                     affordable = int(max(0.0, cash - cost.min_commission) / (lot_value * buy_rate))
@@ -239,7 +239,7 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
                     if lots <= 0:
                         continue
                     amount = lots * lot_value
-                    fee = cost.buy_cost(amount)
+                    fee = cost.buy_cost(amount, px)
                     if amount + fee > cash:
                         continue
                     cash -= amount + fee

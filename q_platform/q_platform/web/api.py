@@ -68,16 +68,16 @@ class Api:
         age = (now - datetime.strptime(body["at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
         return dict({k: v for k, v in body.items() if k != "news"}, available=True, age=max(0, round(age)), headlines=[n for n in body["news"] if n["key"]][:8])
 
-    def pulse(self) -> List[Dict[str, Any]]:
-        """今天（或最近一个有记录的日子）盘中每次统计的涨跌家数等。"""
+    def pulse(self, days: int = 1) -> List[Dict[str, Any]]:
+        """最近 days 天的盘中走势（上涨占比、涨跌停等）；minute 是交易日里的第几分钟，filled 表示由 5 分钟线补算。"""
+
+        from q_platform.sentiment import intraday
 
         conn = self._db("sentiment.db")
         if conn is None:
             return []
         try:
-            return [dict(r) for r in conn.execute("SELECT * FROM pulse WHERE substr(taken_at, 1, 10) = (SELECT substr(MAX(taken_at), 1, 10) FROM pulse) ORDER BY taken_at")]
-        except sqlite3.OperationalError:
-            return []
+            return intraday.merged(conn, days)
         finally:
             conn.close()
 

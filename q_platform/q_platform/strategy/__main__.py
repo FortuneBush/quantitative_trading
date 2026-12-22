@@ -35,7 +35,8 @@ def main(argv=None) -> int:
     run.add_argument("--capital", type=float, default=1_000_000.0)
     run.add_argument("--commission", type=float, default=0.00025, help="佣金费率，默认万 2.5")
     run.add_argument("--min-commission", type=float, default=5.0)
-    run.add_argument("--slippage", type=float, default=0.0, help="单边滑点（成交额比例），压力测试用")
+    run.add_argument("--slippage", type=float, default=CostModel.slippage_rate, help="单边滑点（成交额比例），默认 0.001")
+    run.add_argument("--slippage-ticks", type=float, default=CostModel.slippage_ticks, help="单边滑点至少几分钱，默认 1；与上面取较大")
     run.add_argument("--delist-recovery", type=float, default=1.0, help="退市时按最后收盘价的几成收回，压力测试用")
     run.add_argument("--top-n", type=int, default=None, help="覆盖策略的选股数")
     run.add_argument("--out", default="data/strategy")
@@ -65,7 +66,8 @@ def main(argv=None) -> int:
         chosen = library.names() if args.all else (args.strategy or [])
         if not chosen:
             parser.error("给出 --strategy 或 --all")
-        cost = CostModel(commission_rate=args.commission, min_commission=args.min_commission, slippage_rate=args.slippage)
+        cost = CostModel(commission_rate=args.commission, min_commission=args.min_commission, slippage_rate=args.slippage,
+                         slippage_ticks=args.slippage_ticks)
         outcomes = []
         for name in chosen:
             spec = library.get(name)

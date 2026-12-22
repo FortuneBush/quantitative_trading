@@ -146,10 +146,32 @@ def test_centered_rank_and_fixed_direction():
 
 
 def test_cost_model_min_commission_and_stamp_duty_cut():
-    c = CostModel()
+    c = CostModel(slippage_rate=0.0, slippage_ticks=0.0)
     assert c.buy_cost(10_000) == pytest.approx(5.0 + 0.1)                 # 万 2.5 = 2.5 元 < 最低 5 元
     assert c.sell_cost(100_000, "2023-08-25") == pytest.approx(25 + 100 + 1)
     assert c.sell_cost(100_000, "2023-08-28") == pytest.approx(25 + 50 + 1)
+
+
+def test_slippage_is_at_least_one_tick():
+    c = CostModel()
+    assert c.slippage(50.0) == pytest.approx(0.001)                       # 0.1% 大于一分钱
+    assert c.slippage(4.0) == pytest.approx(0.0025)                       # 一分钱占 0.25%
+    assert c.slippage() == c.slippage(float("nan")) == pytest.approx(0.001)
+    assert c.buy_cost(10_000, 4.0) == pytest.approx(5.0 + 0.1 + 25.0)
+    assert c.sell_cost(10_000, "2024-01-02", 4.0) == pytest.approx(5.0 + 5.0 + 0.1 + 25.0)
+    assert ZERO_COST.buy_cost(10_000, 4.0) == 0.0
+
+
+def test_significance_and_multiple_trials():
+    days = pd.date_range("2024-01-01", periods=500, freq="B").strftime("%Y-%m-%d")
+    rng = np.random.default_rng(0)
+    noise = pd.Series(rng.normal(0, 0.01, 500), index=days)
+    assert metrics.active_t(noise - noise.mean()) == pytest.approx(0.0, abs=1e-9)
+    assert metrics.active_t(noise - noise.mean() + 0.002) > 3
+    assert np.isnan(metrics.active_t(noise.iloc[:49]))                    # 不到 10 块不下结论
+    assert metrics.critical_t(1) == pytest.approx(1.645, abs=1e-3)
+    assert metrics.critical_t(9) == pytest.approx(2.531, abs=2e-3)
+    assert metrics.critical_t(30) > metrics.critical_t(9)
 
 
 def test_metrics_basic():

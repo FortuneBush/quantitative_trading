@@ -16,22 +16,33 @@ from q_platform.factors.timing import signals as timing_signals
 from q_platform.strategy import metrics
 from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
 from q_platform.strategy.cost import CostModel
-from q_platform.strategy.library import STEP, StrategySpec
+from q_platform.strategy.library import EXTRA_TRIALS, STEP, STRATEGIES, StrategySpec
 from q_platform.strategy.signals import Composite, composite
 from q_platform.universe.pool import PoolData, build_pool, rebalance_dates
 
-BENCHMARKS = {"000300": "沪深300", "000852": "中证1000", "000985": "中证全指"}
+# 用全收益指数（含分红再投资）：策略和股池等权都按后复权价算，本来就含分红，拿价格指数比会高估超额
+BENCHMARKS = {"H00300": "沪深300", "H00852": "中证1000", "H00985": "中证全指"}
 TIMING_WARMUP = 65
 
 
 @dataclass(frozen=True)
 class PassRules:
-    """留出段（样本外）的晋级门槛：开跑前定好，不看结果改。"""
+    """留出段（样本外）的晋级门槛：开跑前定好，不看结果改。
+
+    2026-12-22 改严：默认计入滑点；主动收益要显著，并按试过的方案数修正。改动在重跑之前提交。
+    """
 
     min_info_ratio: float = 0.3          # 相对股池等权的信息比率
     min_active_annual: float = 0.0
     max_drawdown: float = -0.45
     min_positive_year_ratio: float = 0.6  # 全区间逐年跑赢股池等权的年份比例
+    alpha: float = 0.05                  # 主动收益显著性水平（单侧），对全部试过的方案合计
+
+
+def trial_count() -> int:
+    """看过留出段的方案总数：内置策略 + 登记过的参数变体 + 单因子（方向是看全样本结果定的）。"""
+
+    return len(STRATEGIES) + len(EXTRA_TRIALS) + len(FACTORS)
 
 
 @dataclass
@@ -50,6 +61,7 @@ class Outcome:
     summary: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     verdict: str = ""
     reasons: List[str] = field(default_factory=list)
+    gate: Dict[str, Any] = field(default_factory=dict)
 
 
 def _index_returns(data: PoolData, dates: Sequence[str]) -> pd.DataFrame:
@@ -156,6 +168,9 @@ def _summarize(o: Outcome, rules: PassRules) -> None:
     hold = o.summary.get("留出段", {})
     rel = hold.get("vs 股池等权", {})
     reasons = []
+    trials = trial_count()
+    need = metrics.critical_t(trials, rules.alpha)
+    o.gate = dict(asdict(rules), trials=trials, critical_t=need)
     if not hold:
         reasons.append("没有留出段（结束日早于 {}）".format(o.dev_end))
     else:
@@ -165,6 +180,9 @@ def _summarize(o: Outcome, rules: PassRules) -> None:
         if rel.get("active_annual", float("-inf")) <= rules.min_active_annual:
             reasons.append("留出段主动收益 {:.1%} ≤ {:.0%}".format(rel.get("active_annual", float("nan")),
                                                               rules.min_active_annual))
+        t = rel.get("t_stat", float("nan"))
+        if not t >= need:                                          # 算不出来（NaN）也算没过
+            reasons.append("留出段主动收益不显著：t 值 {:.2f} < {:.2f}（按试过 {} 个方案修正）".format(t, need, trials))
         if hold.get("max_drawdown", 0) < rules.max_drawdown:
             reasons.append("留出段最大回撤 {:.1%} 超过 {:.0%}".format(hold["max_drawdown"], rules.max_drawdown))
     years = metrics.yearly(o.returns, o.benchmarks[["股池等权"]])
@@ -217,6 +235,8 @@ def report(o: Outcome) -> str:
                 _pct(v.get(key, {}).get("excess_annual")) for v in o.summary.values())))
             lines.append("| 相对{} 信息比率 | {} |".format(bench, " | ".join(
                 _num(v.get(key, {}).get("info_ratio")) for v in o.summary.values())))
+            lines.append("| 相对{} t 值 | {} |".format(bench, " | ".join(
+                _num(v.get(key, {}).get("t_stat")) for v in o.summary.values())))
     dd = metrics.max_drawdown_period(o.returns)
     if dd:
         lines += ["", "最大回撤：{} 见顶，{} 见底，{}。".format(dd["peak"], dd["trough"],
@@ -239,7 +259,8 @@ def report(o: Outcome) -> str:
             sig["picked"].mean(), sig["held"].mean(), sig["carried"].mean()))
     if notes:
         lines += ["", "## 提示", ""] + ["- " + n for n in notes]
-    lines += ["", "回测是日线近似：开盘价成交、不计盘口冲击；只用于研究，不构成投资建议。"]
+    lines += ["", "沪深 300、中证 1000、中证全指是全收益指数（含分红）。",
+              "回测是日线近似：按开盘价加固定滑点成交，不按成交量模拟冲击；只用于研究，不构成投资建议。"]
     return "\n".join(lines) + "\n"
 
 
@@ -257,6 +278,7 @@ def save(o: Outcome, out_dir: Path) -> Dict[str, str]:
     paths["summary"].write_text(json.dumps({
         "strategy": o.spec.name, "label": o.spec.label, "start": o.start, "end": o.end, "dev_end": o.dev_end,
         "verdict": o.verdict, "reasons": o.reasons, "capital": o.config.capital,
+        "cost": o.config.cost.describe(), "gate": _jsonable(o.gate),
         "summary": _jsonable(o.summary)}, ensure_ascii=False, indent=2), encoding="utf-8")
     return {k: str(v) for k, v in paths.items()}
 
@@ -274,15 +296,15 @@ def _jsonable(value: Any) -> Any:
 def compare(outcomes: Sequence[Outcome]) -> str:
     """多个策略的一张对比表（全区间与留出段）。"""
 
-    lines = ["| 策略 | 结论 | 全区间年化 | 全区间夏普 | 最大回撤 | 留出段年化 | 留出段超额（股池等权） | 留出段信息比率 | 年化换手 | 成本拖累 |",
-             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    lines = ["| 策略 | 结论 | 全区间年化 | 全区间夏普 | 最大回撤 | 留出段年化 | 留出段超额（股池等权） | 留出段信息比率 | 留出段 t 值 | 年化换手 | 成本拖累 |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for o in outcomes:
         full, hold = o.summary.get("全区间", {}), o.summary.get("留出段", {})
         rel = hold.get("vs 股池等权", {})
-        lines.append("| {}（{}） | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+        lines.append("| {}（{}） | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
             o.spec.label, o.spec.name, o.verdict, _pct(full.get("annual_return")), _num(full.get("sharpe")),
             _pct(full.get("max_drawdown")), _pct(hold.get("annual_return")), _pct(rel.get("excess_annual")),
-            _num(rel.get("info_ratio")), _num(full.get("turnover"), 1), _pct(full.get("cost_drag"))))
+            _num(rel.get("info_ratio")), _num(rel.get("t_stat")), _num(full.get("turnover"), 1), _pct(full.get("cost_drag"))))
     return "\n".join(lines) + "\n"
 
 

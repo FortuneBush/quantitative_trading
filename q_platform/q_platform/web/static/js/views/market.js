@@ -8,22 +8,43 @@ export default async function (root, ctx) {
   root.append(await masthead('行情与热点', v0?.pulse ? `${when(v0)}，${headline(v0.pulse)}` : '实时盘面、题材热度和下一个交易日的关注名单', { sky: 'dawn', main: mood ? { values: smooth(limits, 2), label: i => `${mood.dates[i]}\n涨停 ${limits[i]} 家，跌停 ${mood.mood.limit_down[i]} 家` } : null }, '近山是过去一年每天的涨停家数'), top,
     h('div', { class: 'wrap', style: { paddingTop: '64px' } }, board, mood ? sheet('', '市场情绪', `过去一年，${mood.day} 收盘 ${Math.round(mood.mood.temperature.at(-1))} 度，${stage(mood.mood.temperature.at(-1))}`, moodBand(mood)) : null));
   if (mood) root.append(h('div', { class: 'band' }, h('div', { class: 'wrap', style: { paddingBottom: 0 } }, forecast(mood))));
-  let trace = null;
+  let days = 1;
+  const trace = h('div'), draw = async () => {
+    const want = days, rows = await get('/api/pulse?days=' + want);
+    if (want === days) trace.replaceChildren(rows.length > 1 ? intraday(rows, want) : empty('积累几次统计后开始画线。'));
+  };
+  const range = segmented([[1, '当日'], [5, '近 5 日']], days, k => { days = k; draw().catch(e => trace.replaceChildren(empty(e.message))); });
   await ctx.onLive(async v => {
-    trace = await get('/api/pulse');
     const p = v.pulse;
+    await draw();
     top.replaceChildren(h('div', { style: { paddingTop: '26px' } }, indexRow(v)), p ? stats([['上涨占比', pct(p.up_ratio, 0, false)], ['涨跌中位数', pct(p.median), null, p.median > 0 ? 'up' : 'down'], ['涨停', p.limit_up, '炸板 ' + p.broken], ['跌停', p.limit_down], ['成交额', (p.amount / 1e12).toFixed(2), '万亿'], ]) : '');
     board.replaceChildren(
-      p ? sheet('c6', '涨跌分布', `${num(p.up_count + p.down_count + p.flat_count)} 只股票`, distribution(v, 290)) : sheet('c6', '涨跌分布', null, empty('全市场报价还没有凑齐。')),
-      sheet('c6', '盘中走势', '上涨占比', trace.length > 1 ? intraday(trace) : empty('积累几次统计后开始画线。')),
-      sheet('c8', '实时题材', '成分平均涨幅，走势同步的已合并', v.hot.length ? themeList(v.hot, 10) : empty('交易时段才有实时题材。')),
-      sheet('c4', '消息升温', '近 3 小时提及次数', v.heating.length ? h('table', {}, h('tbody', {}, v.heating.slice(0, 12).map(x => h('tr', {}, h('td', {}, x.name), h('td', { class: 'r' }, x.count + ' 条'), h('td', { class: 'r dim' }, x.ratio == null ? '积累中' : x.ratio.toFixed(1) + ' 倍'))))) : empty('最近 3 小时没有题材被反复提到。')));
+      sheet('c12', '盘中走势', ['上涨占比', h('span', { class: 'right' }, range)], trace),
+      p ? sheet('c7', '涨跌分布', `${num(p.up_count + p.down_count + p.flat_count)} 只股票`, distribution(v, 290)) : sheet('c7', '涨跌分布', null, empty('全市场报价还没有凑齐。')),
+      sheet('c5', '消息升温', '近 3 小时提及次数', v.heating.length ? h('table', {}, h('tbody', {}, v.heating.slice(0, 7).map(x => h('tr', {}, h('td', {}, x.name), h('td', { class: 'r' }, x.count + ' 条'), h('td', { class: 'r dim' }, x.ratio == null ? '积累中' : x.ratio.toFixed(1) + ' 倍'))))) : empty('最近 3 小时没有题材被反复提到。')),
+      sheet('c12', '实时题材', '成分平均涨幅，走势同步的已合并', v.hot.length ? themeList(v.hot, 10) : empty('交易时段才有实时题材。')));
   });
 }
-const intraday = rows => chart(290, () => ({ ...base({ grid: { top: 20 } }),
-  xAxis: axisX(rows.map(r => clock(r.taken_at))), yAxis: [axisY({ axis: { min: 0, max: 1, scale: false }, label: { formatter: v => v * 100 + '%' } })],
-  tooltip: { ...base().tooltip, formatter: p => { const r = rows[p[0].dataIndex]; return `${clock(r.taken_at)}<br>上涨占比 <b>${pct(r.up_ratio, 0, false)}</b><br>涨停 ${r.limit_up}，跌停 ${r.limit_down}，炸板 ${r.broken}`; } },
-  series: [{ name: '上涨占比', type: 'line', data: rows.map(r => r.up_ratio), showSymbol: rows.length < 12, symbolSize: 6, color: css('moon'), lineStyle: { width: 2.8 }, areaStyle: { color: css('moon-wash') } }] }));
+// 横轴是完整的交易时段（每天 240 分钟，午休不占位置），没到的时间留白；中间缺了 15 分钟以上就断开，不连线
+const DAY = 240, TIMES = ['9:30', '10:00', '10:30', '11:00', '11:30/13:00', '13:30', '14:00', '14:30', '15:00'];
+function intraday(rows, days) {
+  const dates = [...new Set(rows.map(r => r.taken_at.slice(0, 10)))], many = days > 1, end = DAY * (many ? dates.length : 1), points = [];
+  let last = null;
+  rows.forEach((r, i) => {
+    const day = dates.indexOf(r.taken_at.slice(0, 10)), x = day * DAY + r.minute;
+    if (last && (last.day !== day || x - last.x >= 15)) points.push([x, null, i]);
+    points.push([x, r.up_ratio, i]); last = { day, x };
+  });
+  const line = { symbol: 'none', silent: true, label: { show: false }, lineStyle: { color: css('rule'), type: 'solid', width: 1 } };
+  return chart(340, () => { const small = innerWidth < 700; return { ...base({ grid: { top: 20 } }),
+    xAxis: { type: 'value', min: 0, max: end, interval: many ? DAY / 2 : small ? 60 : 30, splitLine: { show: false }, axisTick: { show: false }, axisLine: { lineStyle: { color: css('rule') } },
+      axisLabel: { color: css('ink-3'), fontSize: 13, hideOverlap: true, formatter: x => many ? (x / DAY % 1 ? md(dates[Math.floor(x / DAY)]) : '') : TIMES[x / 30] } },
+    yAxis: [axisY({ axis: { min: 0, max: 1, scale: false, axisLine: { show: false }, axisTick: { show: false } }, label: { formatter: v => Math.round(v * 100) + '%' } })],
+    tooltip: { ...base().tooltip, formatter: p => { const r = rows[p[0].data[2]]; return `${many ? md(r.taken_at) + ' ' : ''}${clock(r.taken_at)}<br>上涨占比 <b>${pct(r.up_ratio, 0, false)}</b>，中位数 ${pct(r.median)}<br>涨停 ${r.limit_up}，跌停 ${r.limit_down}，炸板 ${r.broken}`
+      + (r.amount ? `<br>成交额 ${(r.amount / 1e12).toFixed(2)} 万亿` : '') + (r.filled ? '<br>由 5 分钟线补算' : ''); } },
+    series: [{ name: '上涨占比', type: 'line', data: points, showSymbol: rows.length < 12, symbolSize: 6, color: css('moon'), lineStyle: { width: many ? 2.2 : 2.8 }, areaStyle: { color: css('moon-wash') },
+      markLine: many ? { ...line, data: dates.slice(1).map((_, i) => ({ xAxis: (i + 1) * DAY })) } : undefined }] }; });
+}
 function forecast(m) {
   const kinds = [['theme', '题材'], ['industry', '申万行业']].filter(([k]) => m.forecast[k]?.length), body = h('div');
   const show = k => body.replaceChildren(table([

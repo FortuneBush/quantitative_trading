@@ -59,6 +59,17 @@ def test_live_and_paper_use_realtime_quotes(site):
     assert a["live"] == {"nav": 100 + 1100 + 500, "quoted": 1}                 # 有实时价的用实时价，没有的用昨收
 
 
+def test_pulse_accepts_known_ranges_and_missing_tables(site):
+    call, _, root = site
+    conn = sqlite3.connect(root / "sentiment.db")
+    conn.execute("CREATE TABLE pulse (taken_at TEXT PRIMARY KEY, up_ratio REAL)")     # 旧库还没有补算表
+    conn.execute("INSERT INTO pulse VALUES ('2026-12-22 10:00:10', 0.4)")
+    conn.commit()
+    conn.close()
+    assert call("/api/pulse")[1] == call("/api/pulse?days=5")[1] == [{"taken_at": "2026-12-22 10:00:10", "up_ratio": 0.4, "minute": 30, "filled": False}]
+    assert call("/api/pulse?days=x")[0] == 400
+
+
 def test_strategy_detail(site):
     call, _, _ = site
     s = call("/api/strategies/reversal_w")[1]

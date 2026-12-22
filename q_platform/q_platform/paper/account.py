@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS trades (
     amount REAL NOT NULL, cost REAL NOT NULL, PRIMARY KEY (account, date, symbol, side));
 """
 OPEN_TIME = "09:15"
+# 账本按开户时的成本口径重放，不跟着回测默认值变：回测 2026-12-22 起默认计滑点，改这里会让已入账的净值和成交对不上
+PAPER_COST = CostModel(slippage_rate=0.0, slippage_ticks=0.0)
 MIN_COVERAGE = 0.97            # 最新一天有行情的股票数低于前几天的这个比例，视为数据还没更新完
 
 
@@ -169,7 +171,7 @@ def _freeze_signals(conn: sqlite3.Connection, data: PoolData, account: Dict[str,
 
 def _config(account: Dict[str, Any]) -> BacktestConfig:
     spec = library.get(account["strategy"])
-    return BacktestConfig(hold_days=spec.hold_days, tranches=1, top_n=spec.top_n, capital=account["capital"], cost=CostModel(),
+    return BacktestConfig(hold_days=spec.hold_days, tranches=1, top_n=spec.top_n, capital=account["capital"], cost=PAPER_COST,
                           buy_gap_limit=spec.buy_gap_limit, until_next_signal=True, hold_ratio=spec.hold_ratio)
 
 
@@ -312,7 +314,7 @@ def status(conn: sqlite3.Connection, data: PoolData, name: str, r: Optional[Repl
                 "（待卖）" if x.due else ""))
     if r.result.notes:
         lines += ["", "## 提示", ""] + ["- " + n for n in r.result.notes]
-    lines += ["", "模拟成交按日线开盘价，不计盘口冲击；只做研究记录，不下单，不构成投资建议。"]
+    lines += ["", "模拟成交按日线开盘价，不计滑点（回测默认计滑点，比这里严）；只做研究记录，不下单，不构成投资建议。"]
     return "\n".join(lines) + "\n"
 
 

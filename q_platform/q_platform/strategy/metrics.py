@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd
 
 DAYS_PER_YEAR = 244
+BLOCK = 5                            # 显著性按 5 个交易日一块算，减轻相邻日子相关的影响
 
 
 def performance(returns: pd.Series) -> Dict[str, float]:
@@ -35,7 +37,7 @@ def performance(returns: pd.Series) -> Dict[str, float]:
 
 
 def relative(returns: pd.Series, benchmark: pd.Series) -> Dict[str, float]:
-    """相对基准：主动收益 = 策略日收益 - 基准日收益（算术差），信息比率按主动收益年化。"""
+    """相对基准：主动收益 = 策略日收益 - 基准日收益（算术差），信息比率按主动收益年化，t 值见 active_t。"""
 
     idx = returns.dropna().index.intersection(benchmark.dropna().index)
     if len(idx) < 30:
@@ -50,7 +52,29 @@ def relative(returns: pd.Series, benchmark: pd.Series) -> Dict[str, float]:
         "tracking_error": te,
         "info_ratio": float(active.mean() * DAYS_PER_YEAR / te) if te > 0 else float("nan"),
         "excess_annual": float((nav_s / nav_b) ** (1.0 / years) - 1.0) if nav_b > 0 else float("nan"),
+        "t_stat": active_t(active),
     }
+
+
+def active_t(active: pd.Series, block: int = BLOCK) -> float:
+    """主动收益均值的 t 值：每 block 个交易日的主动收益加总成一块，对这些块做单样本检验。少于 10 块不算。"""
+
+    values = active.to_numpy(dtype=float)
+    n = len(values) // block
+    if n < 10:
+        return float("nan")
+    sums = values[:n * block].reshape(n, block).sum(axis=1)
+    sd = float(sums.std(ddof=1))
+    return float(sums.mean() / sd * math.sqrt(n)) if sd > 0 else float("nan")
+
+
+def critical_t(trials: int, alpha: float = 0.05) -> float:
+    """试过 trials 个方案时，单个方案的 t 值要多高，才能保证"全都没本事却有一个混过去"的概率不超过 alpha。
+
+    单侧检验，Šidák 修正。方案之间高度相关时偏保守。
+    """
+
+    return NormalDist().inv_cdf((1.0 - alpha) ** (1.0 / max(1, trials)))
 
 
 def yearly(returns: pd.Series, benchmarks: Optional[pd.DataFrame] = None) -> pd.DataFrame:

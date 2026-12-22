@@ -4,6 +4,7 @@
 
 * 快讯每 2 分钟、持仓股公告每 10 分钟、人气榜每 30 分钟；新闻联播、题材成分每天一次；
 * 交易时段（9:15~15:05）独立线程滚动取全市场报价（持仓优先，约 3 分钟一轮），算实时情绪和题材热度，**只用于展示，不写入行情库**；
+* 采集没开着的时段，另起进程用 5 分钟线补算当天和前几天的盘中走势（见 intraday.py）；
 * 任何一个来源失败只记进状态，不影响其他部分。
 
 只陈列事实和历史规律，不给买卖建议。
@@ -15,6 +16,8 @@ import json
 import logging
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -37,6 +40,7 @@ LIVE_DDL = """
 CREATE TABLE IF NOT EXISTS sightings (id TEXT NOT NULL, source TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (id, source));
 CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, symbol TEXT NOT NULL, title TEXT NOT NULL, kind TEXT, published_at TEXT NOT NULL, first_seen TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pulse (taken_at TEXT PRIMARY KEY, up_ratio REAL, median REAL, limit_up INTEGER, limit_down INTEGER, broken INTEGER, amount REAL);
+CREATE TABLE IF NOT EXISTS pulse_bars (taken_at TEXT PRIMARY KEY, up_ratio REAL, median REAL, limit_up INTEGER, limit_down INTEGER, broken INTEGER, amount REAL);
 """
 
 
@@ -426,8 +430,8 @@ def jsonable(view: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Live:
-    def __init__(self, conn: sqlite3.Connection, clean: str, out: Path, ak: Any, cache: Optional[str] = None) -> None:
-        self.conn, self.clean, self.out, self.ak, self.cache = conn, clean, out, ak, cache
+    def __init__(self, conn: sqlite3.Connection, clean: str, out: Path, ak: Any, cache: Optional[str] = None, db: str = "data/sentiment.db") -> None:
+        self.conn, self.clean, self.out, self.ak, self.cache, self.db = conn, clean, out, ak, cache, db
         conn.executescript(LIVE_DDL)
         self.board = Board(clean, conn, cache)
         self.last: Dict[str, float] = {}
@@ -437,6 +441,8 @@ class Live:
         self.quotes: Optional[pd.DataFrame] = None
         self.coverage = 0.0
         self.pulse: Optional[Dict[str, float]] = None
+        self.filler: Optional[subprocess.Popen] = None
+        self.fill_tries: Dict[str, int] = {}
 
     def _run(self, name: str, label: str, job: Callable[[], Any]) -> None:
         began = store.now().strftime("%H:%M")
@@ -505,6 +511,30 @@ class Live:
             self._run("themes", "题材成分", lambda: "{pairs} 条".format(**store.record_members(self.conn, store.fetch_members(), today, industry.all_names(self.conn))))
             self.last["theme_day"] = today                                       # type: ignore[assignment]
 
+    def _fill(self, now: datetime) -> None:
+        """最近 5 个交易日的走势有缺口就另起进程补算；一小时最多一次，一天最多三次。"""
+
+        from q_platform.sentiment import intraday
+
+        label = "走势补算"
+        if self.filler is not None:
+            code = self.filler.poll()
+            if code is None:
+                return
+            self.filler = None
+            self.status[label] = "{} {}".format(now.strftime("%H:%M"), "失败" if code else "正常")
+        today = now.strftime("%Y-%m-%d")
+        if time.time() - self.last.get("fill", 0) < 3600 or self.fill_tries.get(today, 0) >= 3 or not (self.out / "quotes.json").exists():
+            return
+        days = [d for d in self.board.calendar if d < today or (d == today and now.strftime("%H:%M") >= "09:45")][-5:]
+        if not intraday.missing_days(self.conn, days, now):
+            return
+        self.last["fill"] = time.time()
+        self.fill_tries = {today: self.fill_tries.get(today, 0) + 1}
+        with (self.out / "fill.log").open("ab") as log:
+            self.filler = subprocess.Popen([sys.executable, "-m", "q_platform.sentiment", "--db", self.db, "--clean", self.clean, "fill"], stdout=log, stderr=log)
+        self.status[label] = "{} 进行中".format(now.strftime("%H:%M"))
+
     def view(self, now: datetime) -> Dict[str, Any]:
         watch = watch_list()
         news = tagged_news(self.conn, self.board.tagger, (now - timedelta(hours=36)).strftime("%Y-%m-%d %H:%M:%S"), watch)
@@ -557,6 +587,7 @@ class Live:
         if self.due("hot"):
             self._run("hot", "人气榜", self._hot)
         self._daily(now)
+        self._fill(now)
         self.publish()
 
     def publish(self) -> None:
@@ -577,7 +608,7 @@ def run(db: str, clean: str, out: Path, once: bool = False, cache: Optional[str]
 
     conn = store.connect(db)
     with limited_http(120, timeout=(10, 25)):
-        live = Live(conn, clean, out, ak, cache)
+        live = Live(conn, clean, out, ak, cache, db)
         if not once:
             threading.Thread(target=live.feed.run, args=(lambda: in_session(store.now(), live.board.calendar), 180.0), daemon=True).start()
         while True:

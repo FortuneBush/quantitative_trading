@@ -25,7 +25,7 @@ CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data
 
 
 def make_handler(api: Api) -> type:
-    routes = {"/api/live": api.live, "/api/pulse": api.pulse, "/api/news": api.news, "/api/mood": api.mood, "/api/paper": api.paper,
+    routes = {"/api/live": api.live, "/api/news": api.news, "/api/mood": api.mood, "/api/paper": api.paper,
               "/api/strategies": api.strategies, "/api/factors": api.factors, "/api/system": api.system, "/api/watchlist": api.watchlist}
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,6 +73,9 @@ def make_handler(api: Api) -> type:
             path = unquote(url.path)
             if path in routes:
                 return self._answer(routes[path])
+            if path == "/api/pulse":
+                days = parse_qs(url.query).get("days", ["1"])[0]
+                return self._answer(lambda: api.pulse(int(days))) if days in ("1", "5") else self._json({"error": "days 只能是 1 或 5"}, 400)
             if path == "/api/search":
                 return self._answer(lambda: api.search(parse_qs(url.query).get("q", [""])[0][:20]))
             found = re.fullmatch(r"/api/strategies/([a-z0-9_]{1,40})", path)

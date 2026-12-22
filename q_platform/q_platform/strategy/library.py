@@ -134,3 +134,9 @@ def get(name: str) -> StrategySpec:
 
 def names() -> List[str]:
     return list(STRATEGIES)
+
+# 内置策略之外、也看过 2023 年以后结果的参数变体。以后每多看一个就在这里登记，显著性门槛按总数修正（runner.trial_count）。
+# 只在 2015-2022 研发段上比较过的参数不算。
+EXTRA_TRIALS: Tuple[str, ...] = (
+    "reversal_w 持 100 只", "reversal_w 持 300 只", "reversal_small_w 持 20 只", "reversal_small_w 持 30 只",
+)
