@@ -70,7 +70,7 @@ def _next_stored_date(db, table, symbol, fallback, end):
     return max(fallback, next_date)
 
 
-def prepare_incremental(db, stocks, start, end, include_financial=False):
+def prepare_incremental(db, stocks, start, end, include_financial=False, include_valuation=True):
     """Create jobs that begin after each symbol's latest persisted observation."""
     if stocks.symbol.duplicated().any() or not stocks.symbol.str.fullmatch(r"[0-9]{6}").all():
         raise ValueError("Invalid or duplicate stock codes")
@@ -84,7 +84,7 @@ def prepare_incremental(db, stocks, start, end, include_financial=False):
         listed_since = _listed_since(start, listed)
         stages = ["daily_bars"]
         if kind == "stock":
-            stages += ["adj_factors", "valuations"]
+            stages += ["adj_factors"] + (["valuations"] if include_valuation else [])
             if include_financial:
                 stages.append("financial_reports")
         for stage in stages:
@@ -222,9 +222,10 @@ def run(db, source, stocks, start, end, workers, passes):
     return db.conn.execute("SELECT count(*) FROM backfill_jobs WHERE since=? AND target=? AND status!='ok'", (start, end)).fetchone()[0]
 
 
-def run_incremental(db, source, stocks, start, end, workers, passes, include_financial=False):
+def run_incremental(db, source, stocks, start, end, workers, passes, include_financial=False, include_valuation=True):
     """Run one current-date snapshot using per-symbol incremental cursors."""
-    universe = prepare_incremental(db, stocks, start, end, include_financial=include_financial)
+    universe = prepare_incremental(db, stocks, start, end, include_financial=include_financial,
+                                   include_valuation=include_valuation)
     for attempt in range(passes):
         rows = db.conn.execute(
             "SELECT since,symbol,stage FROM backfill_jobs WHERE target=? AND status NOT IN ('ok')",
@@ -295,6 +296,7 @@ def main():
     parser.add_argument("--direct", action="store_true", help="connect to the data providers without environment proxies")
     parser.add_argument("--incremental", action="store_true", help="start each symbol after its latest stored observation")
     parser.add_argument("--financial-refresh", action="store_true", help="also refresh recent financial reports during incremental runs")
+    parser.add_argument("--no-valuation", action="store_true", help="skip valuations in incremental runs (they are sampled weekly)")
     args = parser.parse_args()
     if not (date.fromisoformat(args.start) <= date.fromisoformat(args.end) and args.passes >= 1 and args.workers >= 1):
         parser.error("invalid date range, workers or passes")
@@ -306,7 +308,7 @@ def main():
             stocks = pd.read_csv(args.universe, dtype=str)
             runner = run_incremental if args.incremental else run
             n = runner(db, AkShareFetcher(), stocks, args.start, args.end, args.workers, args.passes,
-                       include_financial=args.financial_refresh) if args.incremental else runner(
+                       include_financial=args.financial_refresh, include_valuation=not args.no_valuation) if args.incremental else runner(
                            db, AkShareFetcher(), stocks, args.start, args.end, args.workers, args.passes)
     LOG.info("Finished passes; %d dataset jobs unresolved", n)
     return 2 if n else 0
