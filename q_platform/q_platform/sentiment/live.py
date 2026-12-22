@@ -1,19 +1,16 @@
-"""实时采集与看板：快讯、持仓公告、盘面，几分钟一轮，生成自动刷新的网页。
+"""实时采集：快讯、持仓公告、盘面，几分钟一轮，结果写进 data/live/live.json，由 q_platform.web 展示。
 
-    scripts/live.sh start | stop | status        # 在服务器上常驻
-    ssh -N -L 8899:127.0.0.1:8899 <服务器>         # 本机转发后打开 http://127.0.0.1:8899
+    scripts/live.sh start | stop | status        # 在服务器上常驻（采集 + 界面）
 
 * 快讯每 2 分钟、持仓股公告每 10 分钟、人气榜每 30 分钟；新闻联播、题材成分每天一次；
-* 交易时段（9:15~15:05）独立线程滚动取全市场报价（持仓优先，约 3 分钟一轮），算实时情绪和题材热度，**只用于看板，不写入行情库**；
-* 任何一个来源失败只记在页面底部，不影响其他部分；
-* 网页只绑定 127.0.0.1，没有登录，不要改成对外监听。
+* 交易时段（9:15~15:05）独立线程滚动取全市场报价（持仓优先，约 3 分钟一轮），算实时情绪和题材热度，**只用于展示，不写入行情库**；
+* 任何一个来源失败只记进状态，不影响其他部分。
 
-看板只陈列事实和历史规律，不给买卖建议。
+只陈列事实和历史规律，不给买卖建议。
 """
 
 from __future__ import annotations
 
-import html
 import json
 import logging
 import re
@@ -72,6 +69,21 @@ def _get(url: str, retries: int = 2, referer: str = "", budget: float = 30.0, **
     raise AssertionError("unreachable")
 
 
+INDICES = {"sh000001": "上证指数", "sz399001": "深证成指", "sz399006": "创业板指", "sh000300": "沪深300", "sh000852": "中证1000", "sh000688": "科创50"}
+BINS = [-0.095, -0.07, -0.05, -0.03, -0.0001, 0.0001, 0.03, 0.05, 0.07, 0.095]
+BIN_LABELS = ["≤-9.5%", "-9.5~-7", "-7~-5", "-5~-3", "-3~0", "平", "0~3", "3~5", "5~7", "7~9.5", "≥9.5%"]
+
+
+def parse_indices(text: str) -> List[Dict[str, Any]]:
+    out = []
+    for code, name in INDICES.items():
+        found = re.search(r'hq_str_s_{}="([^"]*)"'.format(code), text)
+        f = found.group(1).split(",") if found else []
+        if len(f) >= 6 and float(f[1] or 0) > 0:
+            out.append({"code": code, "name": name, "price": float(f[1]), "change": float(f[2]), "pct": float(f[3]) / 100})
+    return out
+
+
 def limit_prices(symbol: str, prev: float) -> Tuple[float, float]:
     """按板块算涨跌停价：创业板、科创板 20%，主板 10%（2026-07-06 起主板 ST 也是 10%）。四舍五入到分。"""
 
@@ -113,6 +125,15 @@ class QuoteFeed:
         self.at: Dict[str, float] = {}
         self.lock = threading.Lock()
         self.failed = 0
+        self.indices: List[Dict[str, Any]] = []
+
+    def fetch_indices(self) -> None:
+        try:
+            r = self.get("https://hq.sinajs.cn/list=" + ",".join("s_" + c for c in INDICES), referer="https://finance.sina.com.cn", retries=1)
+            r.encoding = "gbk"
+            self.indices = parse_indices(r.text) or self.indices
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("指数报价失败: %s", str(exc)[:100])
 
     def fetch(self, part: Sequence[str]) -> bool:
         try:
@@ -130,6 +151,7 @@ class QuoteFeed:
     def cycle(self) -> None:
         watch = [s for s in self.first() if s[0] in "036"]
         rest = [s for s in self.symbols if s not in set(watch)]
+        self.fetch_indices()
         if watch:
             self.fetch(watch)
         with ThreadPoolExecutor(self.workers) as pool:
@@ -149,9 +171,10 @@ class QuoteFeed:
     def run(self, active: Callable[[], bool], every: float) -> None:
         while True:
             began = time.time()
-            if active() or not self.rows:
+            missing = len(self.rows) < 0.95 * len(self.symbols)          # 收盘后启动时，也要把没取到的补齐
+            if active() or missing:
                 self.cycle()
-            time.sleep(max(5.0, every - (time.time() - began)))
+            time.sleep(max(5.0, (60.0 if missing else every) - (time.time() - began)))
 
 
 def pulse_of(q: pd.DataFrame) -> Dict[str, float]:
@@ -159,7 +182,9 @@ def pulse_of(q: pd.DataFrame) -> Dict[str, float]:
     up = plain["price"] >= plain["up"] - 0.0051
     return {"up_ratio": float((plain["pct"] > 0).mean()), "median": float(plain["pct"].median()), "limit_up": int(up.sum()),
             "limit_down": int((plain["price"] <= plain["down"] + 0.0051).sum()),
-            "broken": int((~up & (plain["high"] >= plain["up"] - 0.0051)).sum()), "amount": float(q["amount"].sum())}
+            "broken": int((~up & (plain["high"] >= plain["up"] - 0.0051)).sum()), "amount": float(q["amount"].sum()),
+            "up_count": int((q["pct"] > 0).sum()), "down_count": int((q["pct"] < 0).sum()), "flat_count": int((q["pct"] == 0).sum()),
+            "dist": np.bincount(np.searchsorted(BINS, q["pct"].to_numpy(), side="right"), minlength=len(BIN_LABELS)).tolist()}
 
 
 def fetch_notices(symbols: Sequence[str]) -> List[Tuple[str, str, str, str, str]]:
@@ -336,7 +361,7 @@ def alerts(news: List[Dict[str, Any]], notices: List[Tuple], q: Optional[pd.Data
             out.append(("high" if n["tone"] < 0 else "info", "持仓相关快讯（{}）：{}".format(tone, "、".join(label(s) for s in n["mine"][:3])),
                         "{} {}".format(n["time"][11:16], n["title"])))
     for _, symbol, title, kind, when, tone in notices:
-        if when >= (now - timedelta(days=2)).strftime("%Y-%m-%d") and tone <= -2:
+        if when >= (now - timedelta(days=2)).strftime("%Y-%m-%d") and tone <= -4:
             out.append(("high", "{} 公告".format(label(symbol)), "{} {}".format(when[5:16], title)))
     if pulse:
         if pulse["up_ratio"] < 0.2:
@@ -346,81 +371,37 @@ def alerts(news: List[Dict[str, Any]], notices: List[Tuple], q: Optional[pd.Data
     return out
 
 
-# ---- 网页 ------------------------------------------------------------------------
-
-CSS = """
-:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--dim:#667085;--line:#e4e7ec;--up:#c9252d;--down:#0b7a4b;--warn:#fff4e5;--warnline:#f0b35a;--chip:#eef2f7}
-@media(prefers-color-scheme:dark){:root{--bg:#11151b;--card:#1a2029;--ink:#e6e9ee;--dim:#98a2b3;--line:#2b333f;--up:#ff6b6b;--down:#3ecf8e;--warn:#33270f;--warnline:#a8741a;--chip:#252d39}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
-main{max-width:1320px;margin:0 auto;padding:16px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}
-header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;margin-bottom:14px}.dim{color:var(--dim)}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;min-width:0}.stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
-.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px;align-items:start}.cols>div{display:grid;gap:14px;min-width:0}
-@media(max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
-.up{color:var(--up)}.down{color:var(--down)}table{width:100%;border-collapse:collapse}.scroll{overflow-x:auto}
-th{color:var(--dim);font-weight:500;text-align:left;font-size:12px}th,td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.alert{border-left:3px solid var(--line);padding:4px 10px;margin:6px 0}.alert.high{border-color:var(--warnline);background:var(--warn)}
-.item{padding:8px 0;border-bottom:1px solid var(--line)}.item time{color:var(--dim);margin-right:8px;font-variant-numeric:tabular-nums}.item p{margin:4px 0 0;color:var(--dim)}
-.chip{display:inline-block;background:var(--chip);border-radius:4px;padding:0 6px;margin:3px 4px 0 0;font-size:12px}
-nav button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:4px 12px;margin:0 6px 10px 0;cursor:pointer}nav button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-"""
-JS = """
-const bs=[...document.querySelectorAll('nav button')],items=[...document.querySelectorAll('.item')];
-function show(k){bs.forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===k));items.forEach(i=>i.hidden=k!=='all'&&!i.dataset.k.split(' ').includes(k));history.replaceState(null,'','#'+k)}
-bs.forEach(b=>b.onclick=()=>show(b.dataset.k));show((location.hash||'#key').slice(1));if(Date.now()-document.body.dataset.at>600000)document.getElementById('stale').hidden=false;setTimeout(()=>location.reload(),60000);
-"""
-
-
-def _pct(x: float, digits: int = 2) -> str:
-    if x is None or x != x:
-        return "—"
-    return '<span class="{}">{:+.{}%}</span>'.format("up" if x > 0 else "down" if x < 0 else "dim", x, digits)
-
-
-def render(view: Dict[str, Any]) -> str:
-    e = lambda s: html.escape(str(s))  # noqa: E731
-    now, pulse, names = view["now"], view["pulse"], view["names"]
-    stats = [("昨收情绪温度", "{:.0f}".format(view["temperature"]), moods.stage(view["temperature"]))]
-    if pulse:
-        stats += [("上涨占比", "{:.0%}".format(pulse["up_ratio"]), ""), ("涨跌中位数", _pct(pulse["median"]), ""), ("涨停", pulse["limit_up"], "炸板 {}".format(pulse["broken"])),
-                  ("跌停", pulse["limit_down"], ""), ("成交额", "{:.2f} 万亿".format(pulse["amount"] / 1e12), "")]
-    p = ["<!doctype html><html lang='zh'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>实时情绪看板</title><style>",
-         CSS, "</style></head><body data-at='{}'><main><div id='stale' class='alert high' hidden><b>数据已经超过 10 分钟没有更新</b><br><span class='dim'>采集可能停了，在服务器上运行 scripts/live.sh status 查看</span></div><header><h1>实时情绪看板</h1><span>更新于 {}</span><span class='dim'>盘面时间 {}；每分钟自动刷新</span></header>".format(
-             int(now.timestamp() * 1000), now.strftime("%m-%d %H:%M:%S"), e(view["quote_time"] or "—")), "<section class='stats'>"]
-    p += ["<div class='card stat'><span class='dim'>{}</span><b>{}</b><span class='dim'>{}</span></div>".format(a, b, e(c)) for a, b, c in stats]
-    p.append("</section><div class='cols'><div><section class='card'><h2>现在要留意</h2>")
-    p += ["<div class='alert {}'><b>{}</b><br><span class='dim'>{}</span></div>".format(a, e(b), e(c)) for a, b, c in view["alerts"][:15]] or ["<p class='dim'>暂时没有触发提醒。</p>"]
-    p.append("</section><section class='card'><h2>快讯</h2><nav><button data-k='key'>重要</button><button data-k='mine'>持仓 / 自选</button><button data-k='all'>全部</button></nav>")
-    for n in view["news"][:250]:
-        kinds = " ".join(["key"] * (n["importance"] >= KEY_LEVEL) + ["mine"] * bool(n["mine"]))
-        tone = "<span class='chip up'>偏多</span>" if n["tone"] > 0 else "<span class='chip down'>偏空</span>" if n["tone"] < 0 else ""
-        chips = "".join("<span class='chip'>{}</span>".format(e(names.get(s, s))) for s in n["symbols"][:5]) + "".join("<span class='chip'>#{}</span>".format(e(t)) for t in n["themes"][:4])
-        body = re.sub(r"^【[^】]*】", "", n["content"]).strip()
-        body = "" if body == n["title"] else body
-        p.append("<div class='item' data-k='{}'><time>{}</time><b>{}</b><p>{}</p>{}{}<span class='chip dim'>{}</span></div>".format(
-            kinds, e(n["time"][5:16]), e(n["title"]), e(body[:220]) + ("…" if len(body) > 220 else ""), tone, chips, e(" / ".join(n["sources"]))))
-    p.append("</section></div><div><section class='card'><h2>实时题材（同一主线已合并）</h2><div class='scroll'><table><tr><th>题材</th><th class='n'>均涨幅</th><th class='n'>涨停</th><th>领头</th></tr>")
-    for t in view["hot"]:
-        p.append("<tr><td><b>{}</b><br><span class='dim'>{}</span></td><td class='n'>{}</td><td class='n'>{}/{}</td><td>{}</td></tr>".format(
-            e(t["name"]), e("、".join(t["same"])), _pct(t["pct"]), t["limits"], t["count"], "<br>".join("{} {}".format(e(b), _pct(c, 1)) for _, b, c in t["leaders"])))
-    p.append("</table></div>" + ("" if view["hot"] else "<p class='dim'>全市场报价还没凑够八成，或不在交易时段。</p>") + "<p class='dim'>历史上次日开盘追最热板块平均跑输其他板块，这里是关注名单，不是买入名单。</p></section>")
-    p.append("<section class='card'><h2>消息升温的题材（近 3 小时）</h2><div class='scroll'><table><tr><th>题材</th><th class='n'>提及</th><th class='n'>相对平时</th></tr>")
-    p += ["<tr><td>{}</td><td class='n'>{} 条</td><td class='n'>{}</td></tr>".format(e(a), b, "积累中" if c != c else "{:.1f} 倍".format(c)) for a, b, c in view["heating"][:10]]
-    p.append("</table></div></section><section class='card'><h2>持仓与自选</h2><div class='scroll'><table><tr><th>股票</th><th class='n'>现价</th><th class='n'>涨跌</th><th>近期公告</th></tr>")
-    for w in view["watch"]:
-        p.append("<tr><td>{}<br><span class='dim'>{} {}</span></td><td class='n'>{}</td><td class='n'>{}</td><td>{}</td></tr>".format(
-            e(w["name"]), e(w["symbol"]), e(w["from"]), "—" if w["price"] is None else "{:.2f}".format(w["price"]), _pct(w["pct"]), "<br>".join("{} {}".format(e(a[5:10]), e(b[:34])) for a, b in w["notices"]) or "<span class='dim'>—</span>"))
-    p.append("</table></div></section></div></div><p class='dim'>来源状态：{}<br>利好利空由关键词规则判断，会有误判。本页只陈列消息和历史规律，不构成投资建议，也不下单。</p></main><script>{}</script></body></html>".format(
-        e("；".join("{} {}".format(k, v) for k, v in view["status"].items())), JS))
-    return "".join(p)
-
-
 # ---- 常驻循环 ---------------------------------------------------------------------
 
 def in_session(now: datetime, calendar: Sequence[str]) -> bool:
     clock = now.strftime("%H:%M")
     return now.strftime("%Y-%m-%d") in calendar and ("09:15" <= clock <= "11:35" or "12:58" <= clock <= "15:05")
+
+
+def jsonable(view: Dict[str, Any]) -> Dict[str, Any]:
+    """整理成界面用的 JSON：时间转字符串，NaN 转 null，股票代码配上简称。"""
+
+    names = view["names"]
+    label = lambda codes: [{"symbol": s, "name": names.get(s, s)} for s in codes]  # noqa: E731
+
+    def clean(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [clean(x) for x in v]
+        if isinstance(v, (float, np.floating)):
+            return round(float(v), 6) if np.isfinite(v) else None
+        return int(v) if isinstance(v, np.integer) else v
+
+    out = {k: v for k, v in view.items() if k not in ("names", "now", "news")}
+    out["at"] = view["now"].strftime("%Y-%m-%d %H:%M:%S")
+    out["alerts"] = [dict(zip(("level", "title", "detail"), a)) for a in view["alerts"]]
+    out["heating"] = [dict(zip(("name", "count", "ratio"), h)) for h in view["heating"][:15]]
+    out["hot"] = [dict(t, leaders=[dict(zip(("symbol", "name", "pct"), x)) for x in t["leaders"]]) for t in view["hot"]]
+    out["watch"] = [dict(w, notices=[dict(zip(("time", "title"), n)) for n in w["notices"]]) for w in view["watch"]]
+    out["news"] = [dict(n, symbols=label(n["symbols"][:6]), key=n["importance"] >= KEY_LEVEL,
+                        content=re.sub(r"^【[^】]*】", "", n["content"]).strip()[:600]) for n in view["news"][:400]]
+    return clean(out)
 
 
 class Live:
@@ -534,7 +515,8 @@ class Live:
         return {"now": now, "temperature": self.board.temperature, "pulse": self.pulse, "names": self.board.names, "news": news,
                 "quote_time": None if q is None else datetime.strptime(q["time"].max(), "%Y-%m-%d %H:%M:%S").strftime("%m-%d %H:%M"),
                 "hot": hot, "heating": heating(recent, before, 3, min(24.0, max(0.0, span))), "watch": rows,
-                "alerts": alerts(news, notices, q, self.pulse, watch, self.board.names, self.board.temperature, now), "status": dict(self.status)}
+                "alerts": alerts(news, notices, q, self.pulse, watch, self.board.names, self.board.temperature, now), "status": dict(self.status),
+                "indices": self.feed.indices, "bins": BIN_LABELS, "coverage": self.coverage}
 
     def step(self, now: Optional[datetime] = None) -> None:
         now = now or store.now()
@@ -556,36 +538,18 @@ class Live:
 
         view = self.view(store.now())
         self.out.mkdir(parents=True, exist_ok=True)
-        page = self.out / "index.html.tmp"
-        page.write_text(render(view), encoding="utf-8")
-        page.replace(self.out / "index.html")
+        body = self.out / "live.json.tmp"
+        body.write_text(json.dumps(jsonable(view), ensure_ascii=False), encoding="utf-8")
+        body.replace(self.out / "live.json")
         (self.out / "heartbeat.json").write_text(json.dumps({"at": store.stamp(), "status": self.status}, ensure_ascii=False), encoding="utf-8")
 
 
-def serve(directory: Path, port: int) -> None:
-    from functools import partial
-    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-
-    class Quiet(SimpleHTTPRequestHandler):
-        def log_message(self, *_a: Any) -> None:
-            pass
-
-        def end_headers(self) -> None:
-            self.send_header("Cache-Control", "no-store")
-            super().end_headers()
-
-    directory.mkdir(parents=True, exist_ok=True)
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Quiet, directory=str(directory)))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
-
-def run(db: str, clean: str, out: Path, port: int, once: bool = False, cache: Optional[str] = None) -> None:
+def run(db: str, clean: str, out: Path, once: bool = False, cache: Optional[str] = None) -> None:
     import akshare as ak  # type: ignore
 
     from q_platform.data.transport import limited_http
 
     conn = store.connect(db)
-    serve(out, port)
     with limited_http(120, timeout=(10, 25)):
         live = Live(conn, clean, out, ak, cache)
         if not once:

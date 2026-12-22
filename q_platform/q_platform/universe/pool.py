@@ -34,6 +34,7 @@ from q_platform.clean import rules
 
 INDEX_NAMES = {"000016": "上证50", "000300": "沪深300", "000905": "中证500", "000852": "中证1000"}
 BASES = dict(INDEX_NAMES, all="全部 A 股", csi1000_proxy="中证1000（按编制规则近似）")
+BOARD_NAMES = {"SH_MAIN": "沪市主板", "SZ_MAIN": "深市主板", "CHINEXT": "创业板", "STAR": "科创板", "BJ": "北交所"}
 RANK_FIELDS = {"turnover": "换手率", "amount": "成交额", "float_mv": "流通市值", "total_mv": "总市值"}
 _CLEAN_FIELDS = {"st_like", "st_src", "days_listed", "flag", "turnover", "float_mv", "total_mv", "adj_factor", "ret",
                  "gap_days", "pre_close", "up_limit", "down_limit", "limit_state", "one_word", "limit_pct"}
@@ -97,7 +98,7 @@ class PoolSpec:
         if self.min_days_listed:
             parts.append("上市满 {} 天".format(self.min_days_listed))
         if self.boards:
-            parts.append("板块 " + "/".join(self.boards))
+            parts.append("板块限" + "、".join(BOARD_NAMES.get(b, b) for b in self.boards))
         if self.min_price:
             parts.append("股价 ≥ {}".format(self.min_price))
         return "，".join(parts)

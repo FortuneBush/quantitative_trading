@@ -1,5 +1,6 @@
 """模拟盘测试：用小型原始库 + 清洗库，不访问网络。"""
 
+import json
 from datetime import datetime
 
 import numpy as np
@@ -69,6 +70,10 @@ def test_day_by_day_booking_equals_one_replay_and_signals_stay_frozen(tmp_path):
         paper.create(one, data, "t_w", capital=100_000, first_signal=start, now=at(DAYS[59]))
         paper.update(one, data, "t_w", now=at(DAYS[59]))
         text = paper.status(step, data, "t_w")
+        shot = acc.snapshot(step, data, "t_w")
+        json.dumps(shot, allow_nan=False)
+        assert sum(p["value"] for p in shot["positions"]) + shot["cash"] == pytest.approx(shot["nav"], abs=1)
+        assert all(p["paid"] > 0 and p["since"] for p in shot["positions"]) and len(shot["curves"]["模拟盘"]) == len(shot["dates"])
     for table, order in (("nav", "date"), ("trades", "date, symbol, side"), ("scores", "signal_date, symbol")):
         cols = {"nav": "date, nav, cash, positions, pool_ew", "trades": "date, symbol, side, shares, amount, cost", "scores": "*"}[table]
         a, b = (pd.read_sql_query("SELECT {} FROM {} ORDER BY {}".format(cols, table, order), c) for c in (one, step))

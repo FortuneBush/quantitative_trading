@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -50,6 +51,7 @@ def main(argv=None) -> int:
                     out = Path(args.out) / (name + ".md")
                     out.parent.mkdir(parents=True, exist_ok=True)
                     out.write_text(text, encoding="utf-8")
+                    out.with_suffix(".json").write_text(json.dumps(paper.snapshot(conn, data, name, done["replay"]), ensure_ascii=False), encoding="utf-8")
                     print("{}：新增信号 {}，新记账 {} 天 → {}".format(name, "、".join(done["new_signals"]) or "无", len(done["new_days"]), out))
                     for d, old, now in done["revised"][:3]:
                         print("  警告：{} 的净值按现在的行情应为 {:,.2f}，账上是 {:,.2f}（来源修订了历史数据，保留原账）".format(d, now, old))

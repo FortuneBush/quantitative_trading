@@ -21,7 +21,7 @@ if [[ -f data/proxy.env ]]; then
 fi
 PY=python3
 DB=data/market.db
-mkdir -p data/logs
+mkdir -p data/logs data/factors
 
 # 同一时间只允许一个更新在跑（SQLite 只能有一个写入者）
 exec 9>"data/logs/daily_update.lock"
@@ -105,7 +105,7 @@ step report bash -c "$PY -m q_platform.clean report > data/logs/clean_report-$TA
 if [[ "$WEEKLY" == 1 ]]; then
     step pool bash -c "$PY check_pool.py > data/logs/pool_check-$TARGET.txt"
     step factors $PY -m q_platform.factors eval --start 2015-01-01 --freq W \
-        --out "data/logs/factor_report-$TARGET.md" --checkpoint ""
+        --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md --checkpoint ""
 fi
 
 # 结果摘要

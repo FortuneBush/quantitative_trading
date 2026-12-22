@@ -292,6 +292,26 @@ def _timing_stats(state: pd.Series, forward: pd.Series) -> Dict[str, Dict[str, f
             for value, g in frame.groupby("state")}
 
 
+def as_json(outcome: Dict[str, Any]) -> Dict[str, Any]:
+    """给界面用的结构化结果；NaN 转为 null。"""
+
+    def clean(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {str(k): clean(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [clean(x) for x in v]
+        if isinstance(v, (float, np.floating)):
+            return float(v) if math.isfinite(v) else None
+        return int(v) if isinstance(v, np.integer) else v
+
+    return clean({
+        "start": outcome["dates"][0], "end": outcome["dates"][-1], "periods": len(outcome["dates"]), "freq": outcome["freq"],
+        "horizon": outcome["horizon"], "pool": outcome["spec"].describe(), "pool_size": outcome["pool_size"], "neutralize": outcome["neutralize"],
+        "factors": [dict(r.summary, name=r.factor.name, label=r.factor.label, family=r.factor.family, note=r.factor.note,
+                         yearly={} if r.yearly is None else r.yearly.to_dict()) for r in outcome["results"]],
+        "timing": outcome["timing"]})
+
+
 def report(outcome: Dict[str, Any]) -> str:
     """Markdown 格式的评估报告。"""
 

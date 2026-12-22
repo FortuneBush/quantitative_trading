@@ -314,3 +314,53 @@ def status(conn: sqlite3.Connection, data: PoolData, name: str, r: Optional[Repl
         lines += ["", "## 提示", ""] + ["- " + n for n in r.result.notes]
     lines += ["", "模拟成交按日线开盘价，不计盘口冲击；只做研究记录，不下单，不构成投资建议。"]
     return "\n".join(lines) + "\n"
+
+
+def snapshot(conn: sqlite3.Connection, data: PoolData, name: str, r: Optional[Replay] = None) -> Dict[str, Any]:
+    """给界面用的账户快照：净值序列、持仓（含成本）、成交、信号、下一次计划。"""
+
+    r = r or replay(conn, data, name)
+    a, spec = r.account, library.get(r.account["strategy"])
+    names = dict(data.conn.execute("SELECT symbol, name FROM raw.instruments").fetchall())
+    nav = pd.read_sql_query("SELECT * FROM nav WHERE account = ? ORDER BY date", conn, params=(name,)).set_index("date")
+    index = _index_returns(data, list(nav.index)) if len(nav) > 1 else pd.DataFrame(index=nav.index)
+    curves = {"模拟盘": nav["nav"] / a["capital"], "股池等权": (1 + nav["pool_ew"].fillna(0)).cumprod()}
+    for c in index.columns:
+        curves[c] = (1 + index[c].fillna(0)).cumprod()
+    m = r.market
+    col = {s: i for i, s in enumerate(m.symbols)}
+    close = pd.DataFrame(m.panel.values["close"]).ffill().to_numpy()[-1]
+    factor = pd.DataFrame(m.panel.values["adj_factor"]).ffill().to_numpy()[-1]
+    paid: Dict[str, float] = {}
+    since: Dict[str, str] = {}
+    trades = conn.execute("SELECT date, symbol, side, shares, price, amount, cost FROM trades WHERE account = ? ORDER BY date, rowid", (name,)).fetchall()
+    for t in trades:
+        if t["side"] in ("buy", "add"):
+            paid[t["symbol"]] = paid.get(t["symbol"], 0.0) + t["amount"] + t["cost"]
+            since.setdefault(t["symbol"], t["date"])
+        else:                                                                 # 减仓、卖出：收回的钱冲减投入，卖光后清零
+            paid[t["symbol"]] = paid.get(t["symbol"], 0.0) - t["amount"] + t["cost"]
+            if t["side"] in ("sell", "delisted"):
+                paid.pop(t["symbol"], None)
+                since.pop(t["symbol"], None)
+    positions = []
+    for symbol, group in (r.result.positions.groupby("symbol") if len(r.result.positions) else []):
+        c = col[symbol]
+        positions.append({"symbol": symbol, "name": names.get(symbol, symbol), "shares": round(float(group["units"].sum() * factor[c])),
+                          "close": float(close[c]), "value": float(group["value"].sum()), "paid": paid.get(symbol), "since": since.get(symbol),
+                          "due": bool(group["due"].any())})
+    plan = orders(conn, data, name, r)
+    if plan:
+        for b in plan["buy"]:
+            b["name"] = names.get(b["symbol"], "")
+        plan["sell"], plan["hold"] = ([{"symbol": s, "name": names.get(s, "")} for s in plan[k]] for k in ("sell", "hold"))
+    calendar = data.calendar
+    ahead = [d for i, d in enumerate(calendar[:-1]) if d >= data.last_date and _week(calendar[i + 1]) != _week(d)
+             and d not in {s["signal_date"] for s in r.signals}]
+    return {"name": name, "strategy": a["strategy"], "label": spec.label, "description": spec.description, "rules": spec.describe(), "capital": a["capital"],
+            "created_at": a["created_at"], "first_signal": a["first_signal"], "date": nav.index[-1], "nav": float(nav["nav"].iloc[-1]),
+            "cash": float(nav["cash"].iloc[-1]), "cost": float(nav["cost"].sum()), "dates": list(nav.index),
+            "curves": {k: [round(float(x), 6) for x in v] for k, v in curves.items()}, "positions": sorted(positions, key=lambda p: -p["value"]),
+            "trades": [dict(t, name=names.get(t["symbol"], "")) for t in map(dict, trades[::-1][:300])],
+            "signals": [{k: s[k] for k in ("signal_date", "exec_date", "created_at", "timely", "stocks")} for s in r.signals[::-1]],
+            "plan": plan, "next_signal": ahead[0] if ahead else None, "notes": r.result.notes}

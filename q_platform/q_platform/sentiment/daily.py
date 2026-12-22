@@ -220,7 +220,7 @@ def advice(temperature: float) -> str:
     """只复述历史检验的结论，不是买卖建议。"""
 
     if temperature >= 60:
-        return "情绪偏热。历史上这种时候热点次日高开最多，开盘追进去平均跑输其他板块最明显（2023 年以后 1 天约 -26 基点、5 天约 -76 基点）。**只看不追。**"
+        return "情绪偏热。历史上这种时候热点次日高开最多，开盘追进去平均跑输其他板块最明显（2023 年以后，1 天约跑输 0.26%，5 天约 0.76%）。**只看不追。**"
     if temperature < 40:
         return "情绪偏冷。热点延续性差，历史上追热点没有可靠收益。"
     return "情绪中性。热点会延续，但历史上次日开盘追进去平均没有超额收益。"
@@ -265,3 +265,18 @@ def render(result: Dict[str, Any], conn: sqlite3.Connection) -> str:
     lines += ["", "题材成分来自 {} 的快照（{} 个题材）。模型只在申万行业上检验过，用在题材上的效果以成绩单为准。只做研究，不构成投资建议。".format(
         result.get("snapshot", "—"), result.get("themes", 0))]
     return "\n".join(lines) + "\n"
+
+
+def as_json(result: Dict[str, Any], conn: sqlite3.Connection) -> Dict[str, Any]:
+    """给界面用：情绪历史、下一交易日的关注名单、预测成绩单。"""
+
+    def clean(v: Any) -> Any:
+        return None if isinstance(v, float) and v != v else v
+
+    mood = result["mood"].dropna(subset=["temperature"])
+    keep = ["temperature", "up_ratio", "limit_up", "limit_down", "seal_rate", "height", "premium", "amount"]
+    return {"day": result["day"], "for": result["for"], "advice": advice(float(mood["temperature"].iloc[-1])).replace("**", ""),
+            "dates": list(mood.index), "mood": {k: [clean(round(float(x), 5)) for x in mood[k]] for k in keep},
+            "forecast": {k: [{a: clean(b) for a, b in row.items()} for row in f.to_dict("records")] for k, f in result["groups"].items()},
+            "themes": result.get("themes", 0), "snapshot": result.get("snapshot"),
+            "scoreboard": [dict(zip(("kind", "timely", "days", "count", "hit", "expected", "excess"), row)) for row in scoreboard(conn)]}

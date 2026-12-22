@@ -60,7 +60,9 @@ class StrategySpec:
         return max(1, -(-self.hold_days // step))
 
     def describe(self) -> str:
-        factors = "、".join("{}{}".format(n, "↑" if d > 0 else "↓") for n, d in self.factors)
+        from q_platform.factors.library import FACTORS
+
+        factors = "、".join("{}（越{}越好）".format(FACTORS[n].label, "大" if d > 0 else "小") for n, d in self.factors)
         weight = "历史 IC 滚动加权（方向由历史决定）" if self.weighting == "ic" else "按给定方向等权"
         parts = [
             "股池：{}".format(self.pool.describe()),

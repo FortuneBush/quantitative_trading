@@ -33,7 +33,8 @@ def test_parse_quotes_and_pulse():
     assert (p["limit_up"], p["limit_down"], p["broken"]) == (1, 1, 1) and p["up_ratio"] == pytest.approx(2 / 3)      # ST 不计
 
 
-@pytest.mark.parametrize("title, tone", [("天宸股份：控股股东终止减持计划", 1), ("天宸股份股东拟减持不超过3%", -1), ("天宸股份被证监会立案", -1), ("天宸股份中标大单", 1), ("天宸股份召开股东大会", 0)])
+@pytest.mark.parametrize("title, tone", [("天宸股份：控股股东终止减持计划", 1), ("天宸股份股东拟减持不超过3%", -1), ("天宸股份被证监会立案", -1), ("天宸股份中标大单", 1), ("天宸股份召开股东大会", 0),
+                                         ("天宸股份领跌，双创指数均跌超3% 全市场下跌个股超4400只", -1)])
 def test_tone(title, tone):
     tag = TAGGER.tag(title, "")
     assert np.sign(tag.tone) == tone and tag.symbols == ("600620",)
@@ -78,10 +79,11 @@ def test_alerts_cover_holdings_only():
     q = frame([quote("600620", "天宸股份", 9.0, 10.0), quote("002439", "启明星辰", 9.0, 10.0)])
     base = {"time": "2026-12-22 13:00:00", "content": "", "tone": -2, "importance": 5, "sources": [], "themes": ()}
     items = [dict(base, title="天宸股份被立案", symbols=("600620",), mine=["600620"]), dict(base, title="盘面综述", symbols=tuple("abcdef"), mine=["600620"])]
-    out = live.alerts(items, [("1", "600620", "关于收到警示函的公告", "", "2026-12-22 08:00:00", -2)], q, {"up_ratio": 0.1, "limit_down": 90}, {"600620": "模拟盘"}, STOCKS, 50, now)
+    out = live.alerts(items, [("1", "600620", "关于收到警示函的公告", "", "2026-12-22 08:00:00", TAGGER.tag("关于收到警示函的公告", "").tone),
+                             ("2", "600620", "关于股东部分股份质押的公告", "", "2026-12-22 08:00:00", TAGGER.tag("关于股东部分股份质押的公告", "").tone)], q, {"up_ratio": 0.1, "limit_down": 90}, {"600620": "模拟盘"}, STOCKS, 50, now)
     text = "\n".join(a[1] + a[2] for a in out)
     assert "跌停" in text and "被立案" in text and "警示函" in text and "普跌" in text
-    assert "启明星辰" not in text and "盘面综述" not in text
+    assert "启明星辰" not in text and "盘面综述" not in text and "质押" not in text         # 常规质押公告不算提醒
 
 
 def test_watch_list_merges_paper_positions_and_manual_file(tmp_path):
@@ -96,13 +98,24 @@ def test_watch_list_merges_paper_positions_and_manual_file(tmp_path):
     assert live.watch_list(str(tmp_path / "none.db"), str(tmp_path / "none.txt")) == {}
 
 
-def test_page_escapes_external_text():
-    item = {"id": "1", "time": "2026-12-22 13:00:00", "title": "<script>alert(1)</script>", "content": "<img src=x>", "sources": ["富途"], "importance": 9, "tone": 0,
-            "symbols": (), "themes": (), "mine": []}
-    page = live.render({"now": datetime(2026, 12, 22, 14, 0), "temperature": 62.0, "pulse": None, "names": {}, "news": [item], "quote_time": None, "hot": [],
-                        "heating": [("甲", 3, float("nan"))], "watch": [{"symbol": "600001", "name": "<b>", "from": "自选", "price": None, "pct": float("nan"), "notices": []}],
-                        "alerts": [("high", "<i>", "x")], "status": {"快讯": "正常"}})
-    assert "<script>alert" not in page and "<img src=x>" not in page and "<i>" not in page and "&lt;script&gt;" in page
+def test_live_json_is_strict_json_with_names():
+    import json
+
+    item = {"id": "1", "time": "2026-12-22 13:00:00", "title": "甲", "content": "【甲】正文", "sources": ["富途"], "importance": 9, "tone": 0, "symbols": ("600620",), "themes": (), "mine": []}
+    out = live.jsonable({"now": datetime(2026, 12, 22, 14, 0), "temperature": np.float64(62.0), "pulse": None, "names": STOCKS, "news": [item], "quote_time": None, "hot": [],
+                         "heating": [("甲", 3, float("nan"))], "watch": [{"symbol": "600001", "price": None, "pct": float("nan"), "notices": [("2026-12-22", "公告")]}],
+                         "alerts": [("high", "a", "b")], "status": {}})
+    json.dumps(out, allow_nan=False)
+    assert out["news"][0]["symbols"] == [{"symbol": "600620", "name": "天宸股份"}] and out["news"][0]["key"] and out["news"][0]["content"] == "正文"
+    assert out["heating"][0]["ratio"] is None and out["watch"][0]["notices"][0]["title"] == "公告"
+
+
+def test_indices_and_distribution():
+    got = live.parse_indices('var hq_str_s_sh000001="上证指数,3615.52,-5.02,-0.14,1,2";\nvar hq_str_s_sz399001="";')
+    assert got == [{"code": "sh000001", "name": "上证指数", "price": 3615.52, "change": -5.02, "pct": pytest.approx(-0.0014)}]
+    q = frame([quote("600001", "甲", 11.0, 10.0), quote("600002", "乙", 9.0, 10.0), quote("600003", "丙", 10.0, 10.0), quote("600004", "丁", 10.1, 10.0)])
+    p = live.pulse_of(q)
+    assert sum(p["dist"]) == 4 and p["dist"][0] == p["dist"][-1] == p["dist"][5] == p["dist"][6] == 1 and (p["up_count"], p["down_count"], p["flat_count"]) == (2, 1, 1)
 
 
 def test_session_hours():
@@ -152,6 +165,8 @@ def test_quote_feed_puts_watched_first_and_keeps_old_quotes_when_a_batch_fails()
     order, bad, price = [], set(), {"now": 10.1}
 
     def get(url, referer="", retries=0):
+        if "s_sh" in url:
+            return Reply("")
         codes = [c.strip(",") for c in url.split("sh")[1:]]
         order.append(codes)
         if codes[0] in bad:

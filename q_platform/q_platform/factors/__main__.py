@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     from q_platform.factors import FACTORS, report, run
+    from q_platform.factors.evaluate import as_json
     from q_platform.universe import PoolData, PoolSpec
 
     if args.command == "list":
@@ -46,6 +48,7 @@ def main(argv=None) -> int:
                       horizon=args.horizon, neutralize=args.neutralize, checkpoint_dir=args.checkpoint or None)
     text = report(outcome)
     Path(args.out).write_text(text, encoding="utf-8")
+    Path(args.out).with_suffix(".json").write_text(json.dumps(as_json(outcome), ensure_ascii=False), encoding="utf-8")
     print(text)
     print("报告已写入 {}".format(args.out))
     return 0

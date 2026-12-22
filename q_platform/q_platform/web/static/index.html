@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>量化研究台</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/app.css">
+<script src="js/theme.js"></script>
+<script src="vendor/echarts.min.js" defer></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#/overview"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M5 5v18M23 5v18M14 5v18" class="b1"/><path d="M2.5 10h5M11.500 17h5M20.500 8h5" class="b2"/></svg><span>量化研究台</span></a>
+    <nav id="nav" aria-label="页面"></nav>
+    <div class="rail-foot">
+      <div id="pulse-dot" class="feed"></div>
+      <button id="theme" class="ghost" type="button"></button>
+    </div>
+  </aside>
+  <main>
+    <div id="tape" class="tape" aria-label="指数"></div>
+    <div id="view" class="view" tabindex="-1"></div>
+    <footer>只做研究记录，不连接券商、不下单，不构成投资建议。</footer>
+  </main>
+</div>
+</body>
+</html>

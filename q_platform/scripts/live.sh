@@ -1,20 +1,26 @@
 #!/bin/bash
-# 实时情绪看板的常驻采集：scripts/live.sh start | stop | status
-# 只采快讯、公告、人气榜和盘面快照，不改行情库。看板在服务器 127.0.0.1:8899，用 SSH 端口转发查看。
+# 量化研究台：实时采集 + 界面的常驻进程。scripts/live.sh start | stop | restart | status
+# 采集只碰快讯、公告、人气榜和盘面快照，不改行情库。界面在服务器 127.0.0.1:8899，用 SSH 端口转发查看。
 set -u
 cd "$(dirname "$0")/.." || exit 1
-PID=data/live/live.pid
-running() { [[ -f $PID ]] && kill -0 "$(cat $PID)" 2>/dev/null && grep -q "q_platform.sentiment" "/proc/$(cat $PID)/cmdline"; }
+mkdir -p data/live
+[[ -f data/proxy.env ]] && source data/proxy.env
+export PYTHONPATH="/root/quant/pylib:$PWD" PYTHONWARNINGS=ignore OMP_NUM_THREADS=8
+running() { local f="data/live/$1.pid"; [[ -f $f ]] && kill -0 "$(cat "$f")" 2>/dev/null && grep -q "q_platform" "/proc/$(cat "$f")/cmdline"; }
+launch() {   # launch <名字> <说明> <参数…>
+    local name="$1" label="$2"; shift 2
+    if running "$name"; then echo "$label 已在运行"; return; fi
+    setsid nohup python3 -m "$@" >> "data/live/$name.log" 2>&1 < /dev/null &
+    echo $! > "data/live/$name.pid"; sleep 1.5
+    running "$name" && echo "$label 已启动" || { echo "$label 启动失败"; tail -5 "data/live/$name.log"; }
+}
+halt() { if running "$1"; then kill "$(cat "data/live/$1.pid")"; echo "$2 已停止"; fi; rm -f "data/live/$1.pid"; }
+start() { launch live 采集 q_platform.sentiment --cache data/cache live; launch web 界面 q_platform.web --port 8899; }
+stop() { halt live 采集; halt web 界面; }
 case "${1:-status}" in
-start)
-    if running; then echo "已在运行（进程 $(cat $PID)）"; exit 0; fi
-    mkdir -p data/live
-    [[ -f data/proxy.env ]] && source data/proxy.env
-    export PYTHONPATH="/root/quant/pylib:$PWD" PYTHONWARNINGS=ignore OMP_NUM_THREADS=8
-    setsid nohup python3 -m q_platform.sentiment --cache data/cache live >> data/live/live.log 2>&1 < /dev/null &
-    echo $! > $PID
-    sleep 2; running && echo "已启动（进程 $(cat $PID)），日志 data/live/live.log" || { echo "启动失败"; tail -5 data/live/live.log; exit 1; } ;;
-stop) if running; then kill "$(cat $PID)"; rm -f $PID; echo "已停止"; else echo "没有在运行"; fi ;;
-status) if running; then echo "运行中（进程 $(cat $PID)）"; cat data/live/heartbeat.json 2>/dev/null; echo; else echo "没有在运行"; fi ;;
-*) echo "用法：$0 start | stop | status"; exit 2 ;;
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+status) for x in "live 采集" "web 界面"; do set -- $x; running "$1" && echo "$2 运行中" || echo "$2 没有在运行"; done; cat data/live/heartbeat.json 2>/dev/null; echo ;;
+*) echo "用法：$0 start | stop | restart | status"; exit 2 ;;
 esac

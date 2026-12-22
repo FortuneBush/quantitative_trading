@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
@@ -28,15 +29,14 @@ def main(argv=None) -> int:
     for name, text in (("news", "快讯、人气榜、新闻联播"), ("themes", "题材成分快照"), ("industry", "申万行业时点归属"), ("report", "日报")):
         sub.add_parser(name, help=text)
     sub.add_parser("study", help="历史检验").add_argument("--save-model", action="store_true")
-    watch = sub.add_parser("live", help="常驻采集并生成实时看板（用 scripts/live.sh 启停）")
-    watch.add_argument("--port", type=int, default=8899)
+    watch = sub.add_parser("live", help="常驻采集快讯、公告和盘面（用 scripts/live.sh 启停）")
     watch.add_argument("--once", action="store_true", help="只跑一轮")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.command == "live":
         from q_platform.sentiment import live
 
-        live.run(args.db, args.clean, Path("data/live"), args.port, once=args.once, cache=args.cache)
+        live.run(args.db, args.clean, Path("data/live"), once=args.once, cache=args.cache)
         return 0
     conn = store.connect(args.db)
     out = Path(args.out)
@@ -82,6 +82,7 @@ def main(argv=None) -> int:
             path = out / (result["day"] + ".md")
             path.write_text(text, encoding="utf-8")
             (out / "latest.md").write_text(text, encoding="utf-8")
+            (out / "latest.json").write_text(json.dumps(daily.as_json(result, conn), ensure_ascii=False), encoding="utf-8")
             print("验证 {} 组到期预测，新增 {} 条预测 → {}".format(checked, added, path))
             return 0
     except daily.SentimentError as exc:
