@@ -323,6 +323,9 @@ def _proxy_address(env: Optional[Dict[str, str]] = None) -> Optional[Tuple[str, 
     return None
 
 
+TUNNEL_TIMEOUT = 60.0
+
+
 def _tunnel_socket_module(proxy: Tuple[str, int]) -> Any:
     """返回一个替身 socket 模块：socket().connect((host, port)) 先连代理，再用 HTTP CONNECT 打通到目标的隧道。"""
 
@@ -331,6 +334,8 @@ def _tunnel_socket_module(proxy: Tuple[str, int]) -> Any:
     class TunnelSocket(real.socket):
         def connect(self, address: Any) -> None:  # type: ignore[override]
             host, port = address
+            if self.gettimeout() is None:
+                self.settimeout(TUNNEL_TIMEOUT)          # baostock 自己不设超时，断线会一直等
             super().connect(proxy)
             self.sendall("CONNECT {0}:{1} HTTP/1.1\r\nHost: {0}:{1}\r\n\r\n".format(host, port).encode("ascii"))
             head = b""

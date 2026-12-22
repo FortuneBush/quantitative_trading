@@ -95,7 +95,7 @@ python -m q_platform.clean build --full                    # 清空后全量重�
 python -m q_platform.clean report                          # 质量报告
 ```
 
-更新流程：采集（backfill）→ `index_bars` → `reference snapshot` → `reference history` → `clean build`，`scripts/daily_update.sh [目标日]` 把这些串起来（需要时手动运行，见下文“数据更新”）。清洗只读原始库，可以在采集结束后任何时候运行。
+更新流程：采集（`fast_bars`、`backfill`）→ `index_bars` → `reference snapshot` → `reference history` → `clean build`，`scripts/daily_update.sh [目标日]` 把这些串起来（需要时手动运行，见下文“数据更新”）。清洗只读原始库，可以在采集结束后任何时候运行。
 
 ### 复权口径
 
@@ -316,17 +316,39 @@ python -m q_platform.strategy picks --strategy reversal_buffer_w --held 600000,0
 `fixed` 权重的方向是看过 2015-2026 全样本的单因子结果定的，留出段并不完全"没见过"；`reversal_ic_w` 是不借用事后信息的版本。
 回测是日线近似：开盘价成交、不计盘口冲击，小市值和低流动性股票上会明显高估可实现的收益。
 
-## 数据更新（8x-5090 服务器）
+## 模拟盘
 
-重计算和数据更新都在服务器上做，本机只看结果。服务器访问外网要走代理（`http_proxy` / `https_proxy`，脚本从不入库的 `data/proxy.env` 读取），
-baostock 用原始 TCP 连接、不认代理变量，`reference.route_baostock_via_proxy()` 会让它走 HTTP CONNECT 隧道。
+`q_platform/paper` 用冻结的信号和真实行情逐日记账，检验策略在没见过的数据上的表现。只做研究记录，不连接券商、不下单。
 
 ```bash
-scripts/daily_update.sh                 # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
-scripts/daily_update.sh 2026-12-15      # 指定目标日；FORCE=1 重跑；WEEKLY=1 强制跑周度步骤
+python -m q_platform.paper create --strategy reversal_buffer_w --capital 300000   # 开户，默认从最近一个调仓日开始
+python -m q_platform.paper update                                                 # 补信号、记账、写报告 data/paper/<账户>.md
+python -m q_platform.paper status
 ```
 
-步骤：股票名单 → 行情 / 复权因子 / 估值（backfill 增量）→ 指数日线 → 当天 ST 名单与指数成分快照 → baostock 逐日 ST
-→ 增量清洗与质量报告；周五另加财报刷新、指数成分历史、股池复核和因子评估。每一步失败只记录、不中断后续步骤。
-日志和结果摘要在 `data/logs/`（`status-<目标日>.json` 里有每一步的退出码和用时，退出码 2 表示部分失败）。
-backfill 全局限速每分钟 50 次请求，补一个交易日约 1.85 万个任务，需要 10 小时以上。
+- 每周最后一个交易日收盘后算出全股池分数并**冻结入账**（`data/paper.db`），之后不再改；成交、持仓、净值由冻结的分数加实际行情，
+  用回测的同一个引擎重放得到，口径与回测一致。调仓日之后、成交日之前更新数据，报告里会有下一个开盘的买卖计划。
+- 信号生成时间早于成交日 09:15 记为"事前"，否则是"补录"。只有开户当天及以后的收益才算真正的事前检验，报告里单列。
+- 净值和成交只追加；行情来源事后修订导致重放结果变化时，保留原账并报警。
+- 策略参数在开户后改过就拒绝续跑，只能另开账户。最新一天的行情没到齐（不足平时的 97%）时拒绝记账。
+- 目前支持周频、不带择时的策略。
+
+## 数据更新（8x-5090 服务器）
+
+采集、清洗和计算都在服务器上做，数据不经过本机。服务器不能直连外网，要走代理（`http_proxy` / `https_proxy`，脚本从不入库的
+`data/proxy.env` 读取）；baostock 用原始 TCP 连接、不认代理变量，`reference.route_baostock_via_proxy()` 会让它走 HTTP CONNECT 隧道。
+
+```bash
+nohup scripts/daily_update.sh > data/logs/nohup.out 2>&1 &     # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
+scripts/daily_update.sh 2026-12-15                              # 指定目标日；FORCE=1 重跑；WEEKLY=1 强制跑周度步骤
+```
+
+1. **核心数据**：沪深股票日线、除权、逐日 ST（`data/fast_bars.py`，baostock，每只股票一次请求）→ 指数日线 → ST 名单与指数成分快照
+   → 清洗。完成后写 `data/logs/core-ready-<目标日>`，策略和模拟盘就可以用了。
+2. **模拟盘记账**。
+3. **其余**：股票名单、ETF、北交所、新股、第 1 步没通过核对的股票（`backfill`，新浪，50 次 / 分钟限速）→ 再清洗一次 → 质量报告。
+4. 周五另加估值、财报刷新、股池复核和因子评估。
+
+快速通道不盲信来源：每只股票多取库里已有的两个交易日，价格和成交量与库里（新浪）一致才写；昨收价与前一天收盘对不上就是除权，
+向新浪取复权因子，且因子变化要和昨收价变化吻合。不满足的整只跳过，留给 `backfill`。
+每一步失败只记录、不中断后续步骤，日志和结果摘要在 `data/logs/`（`status-<目标日>.json`，退出码 2 表示部分失败）。
