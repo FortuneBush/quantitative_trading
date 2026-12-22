@@ -87,6 +87,10 @@ step clean $PY -m q_platform.clean build
 touch "data/logs/core-ready-$TARGET"
 # 模拟盘：补信号、记账、写报告（没有开户时什么也不做）
 step paper $PY -m q_platform.paper update
+# 情绪与题材：题材成分快照、快讯，验证到期预测，生成日报 data/sentiment/<目标日>.md
+step themes $PY -m q_platform.sentiment themes
+step news $PY -m q_platform.sentiment news
+step sentiment $PY -m q_platform.sentiment report
 
 # 5. 其余：ETF、北交所、新股、第 1 步跳过的股票（新浪，50 次/分钟限速）；周五加估值和财报。之后再增量清洗一次
 # 证券名单只在全部校验通过后才替换 CSV；北交所网站经常要重试很久，所以放在核心数据之后

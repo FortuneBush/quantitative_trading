@@ -1,0 +1,87 @@
+"""命令行：python -m q_platform.sentiment news | themes | industry | report | study
+
+    python -m q_platform.sentiment news        # 快讯、人气榜、新闻联播（可以一天跑很多次）
+    python -m q_platform.sentiment themes      # 题材成分快照（每天一次）
+    python -m q_platform.sentiment industry    # 申万行业时点归属（偶尔更新）
+    python -m q_platform.sentiment report      # 验证到期预测、生成日报 data/sentiment/<日期>.md
+    python -m q_platform.sentiment study       # 历史检验
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+from q_platform.sentiment import daily, industry, store, study
+from q_platform.universe.pool import PoolData
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m q_platform.sentiment", description="市场情绪、热门题材与消息面（只做研究，不下单）")
+    parser.add_argument("--db", default="data/sentiment.db")
+    parser.add_argument("--clean", default="data/clean.db")
+    parser.add_argument("--cache", default=None)
+    parser.add_argument("--out", default="data/sentiment")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("news", "快讯、人气榜、新闻联播"), ("themes", "题材成分快照"), ("industry", "申万行业时点归属"), ("report", "日报")):
+        sub.add_parser(name, help=text)
+    sub.add_parser("study", help="历史检验").add_argument("--save-model", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    conn = store.connect(args.db)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    try:
+        if args.command in ("news", "themes", "industry"):
+            from q_platform.data.transport import limited_http
+
+            if args.command == "industry":
+                print("申万行业归属：", industry.store(conn, *industry.download()))
+                return 0
+            with limited_http(120, timeout=(15, 60) if args.command == "themes" else (8, 25)):
+                if args.command == "themes":
+                    print("题材成分：", store.record_members(conn, store.fetch_members(), store.now().strftime("%Y-%m-%d"), industry.all_names(conn)))
+                else:
+                    import akshare as ak  # type: ignore
+
+                    got = store.collect_news(conn, ak)
+                    failed += sum(isinstance(v, str) for v in got.values())
+                    print("快讯新增：", got)
+                    for label, job in (("人气榜", lambda: store.collect_hot(conn, ak)), ("新闻联播", lambda: store.collect_cctv(conn, ak, store.recent_days(3)))):
+                        try:
+                            print(label + "：", job())
+                        except Exception as exc:  # noqa: BLE001
+                            failed += 1
+                            print("{}失败：{}".format(label, str(exc)[:120]), file=sys.stderr)
+            return 2 if failed else 0
+        with PoolData(args.clean, cache_dir=args.cache) as data:
+            if args.command == "study":
+                r = study.run(data, industry.load(conn))
+                if args.save_model:
+                    study.save_model(r["weights"])
+                text = study.report(r)
+                (out / "study.md").write_text(text, encoding="utf-8")
+                print(text)
+                return 0
+            store.reclassify(conn, industry.all_names(conn))
+            checked = daily.verify(data, conn)
+            result = daily.analyse(data, conn)
+            added = daily.freeze(conn, result)
+            text = daily.render(result, conn)
+            path = out / (result["day"] + ".md")
+            path.write_text(text, encoding="utf-8")
+            (out / "latest.md").write_text(text, encoding="utf-8")
+            print("验证 {} 组到期预测，新增 {} 条预测 → {}".format(checked, added, path))
+            return 0
+    except daily.SentimentError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
