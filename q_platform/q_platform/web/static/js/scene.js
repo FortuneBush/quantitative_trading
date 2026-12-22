@@ -29,7 +29,7 @@ export async function scene({ sky = 'dusk', full = false, main, far, moon = {} }
   const badge = moon.text ? h('div', { class: 'moon' }, moon.text) : null, el = h('div', { class: 'scene' + (full ? ' full' : '') }, c, badge, kids, tip), g = c.getContext('2d');
   const WIDE = full ? [[.60, .20, 6], [.69, .22, 12], [.78, .20, 22], [.85, .17, 36]] : [[.74, .17, 6], [.82, .19, 12], [.90, .18, 22], [.955, .20, 34]], TALL = [[.57, .09, 4], [.63, .10, 8], [.685, .09, 14], [.735, .09, 20]];       // 竖屏的山要矮，给下方指数留地方
   let geo = WIDE;
-  let W = 0, H = 0, layers = [], stars = [], mist, pan = 0, aim = 0, born = 0, before = 0, seen = true, frame = 0, seed = 7;
+  let W = 0, H = 0, layers = [], stars = [], mist, pan = 0, aim = 0, born = 0, before = 0, seen = true, shown = false, frame = 0, seed = 7;
   const rgbHex = (a, b, t) => '#' + rgb(a).map((v, i) => Math.round(v + (rgb(b)[i] - v) * t).toString(16).padStart(2, '0')).join('');
   // 由远及近：霞光色 → 天色 → 地色，越近越冷越暗
   const shades = [[rgbHex(tones[2], tones[1], .12), rgbHex(tones[3], tones[2], .35)], [rgbHex(tones[2], tones[1], .62), rgbHex(tones[2], tones[1], .15)], [rgbHex(tones[1], GROUND, .28), rgbHex(tones[2], tones[1], .72)], [rgbHex(tones[1], GROUND, .82), GROUND]];
@@ -83,7 +83,9 @@ export async function scene({ sky = 'dusk', full = false, main, far, moon = {} }
     });
     const foot = g.createLinearGradient(0, H * .84, 0, H); foot.addColorStop(0, 'rgba(11,21,36,0)'); foot.addColorStop(1, GROUND); g.fillStyle = foot; g.fillRect(0, H * .84, W, H * .16 + 1);        // 画面底边融进地面
   }
-  function loop(t) { frame = 0; if (!el.isConnected) return stop(); if (t - before > 30) { before = t; if (W || build()) paint(t); } if (seen && !calm) frame = requestAnimationFrame(loop); }
+  function loop(t) {
+    frame = 0; if (!el.isConnected) { if (shown) stop(); return; }                             // 还没挂上页面就先等着，挂上时尺寸变化会再唤醒
+    shown = true; if (t - before > 30) { before = t; if (W || build()) paint(t); } if (seen && !calm) frame = requestAnimationFrame(loop); }
   const wake = () => { frame ||= requestAnimationFrame(loop); };
   const size = new ResizeObserver(() => { if (c.clientWidth !== W || c.clientHeight !== H) { if (build()) paint(performance.now()); } wake(); });
   const sight = new IntersectionObserver(e => { seen = e.at(-1).isIntersecting; if (seen) wake(); });      // 滚出视野就停，不白费电
