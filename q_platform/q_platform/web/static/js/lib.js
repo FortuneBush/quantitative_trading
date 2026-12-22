@@ -4,7 +4,7 @@ export function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'style') Object.assign(el.style, v);
+    else if (k === 'style') for (const [n, x] of Object.entries(v)) n.startsWith('--') ? el.style.setProperty(n, x) : el.style[n] = x;
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k in el && typeof v === 'boolean') el[k] = v;
     else el.setAttribute(k, v);
@@ -12,9 +12,6 @@ export function h(tag, attrs, ...kids) {
   el.append(...kids.flat(Infinity).filter(x => x != null && x !== false));
   return el;
 }
-export const svgIcon = path => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 20 20'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', path); s.append(p); return s; };
-
 // ---- 格式 ----
 const ok = x => x != null && Number.isFinite(x);
 export const pct = (x, d = 2, sign = true) => !ok(x) ? '—' : (Math.abs(x * 100) < .5 / 10 ** d ? '' : sign && x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x * 100).toFixed(d) + '%';
@@ -69,10 +66,17 @@ export function table(columns, rows, { sort, pick, selected, cls } = {}) {
 
 // ---- 图表 ----
 export const css = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
-const hex = c => { const m = c.replace('#', ''); return [0, 2, 4].map(i => parseInt(m.slice(i, i + 2), 16)); };
-export const mix = (a, b, t) => { const x = hex(a), y = hex(b); return 'rgb(' + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',') + ')'; };
+export const rgb = c => { const m = c.replace('#', ''); return [0, 2, 4].map(i => parseInt(m.slice(i, i + 2), 16)); };
+export const mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return 'rgb(' + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',') + ')'; };
 export const heatColor = t => t < 50 ? mix(css('cold'), css('mid'), t / 50) : mix(css('mid'), css('hot'), (t - 50) / 50);
 const live = new Set();
+// 刚进入页面的两秒内才播放入场动画；之后的实时刷新直接换数据
+export const fresh = { on: false };
+export function countUp(el, to, format) {
+  el.textContent = format(to); if (!fresh.on || matchMedia('(prefers-reduced-motion: reduce)').matches) return el;
+  const from = performance.now(); requestAnimationFrame(function step(t) { const k = Math.min(1, Math.max(0, (t - from) / 1400)); el.textContent = format(to * (1 - (1 - k) ** 4)); if (k < 1) requestAnimationFrame(step); });
+  return el;
+}
 export function chart(height, build) {
   const el = h('div', { class: 'chart', style: { height: height + 'px' } });
   let inst = null;
@@ -82,11 +86,10 @@ export function chart(height, build) {
   obs.observe(el); live.add(item); el.chart = item;
   return el;
 }
-export const redrawCharts = () => live.forEach(c => c.draw());
 export const sweepCharts = () => live.forEach(c => { if (!c.el.isConnected) c.drop(); });
 export const base = (o = {}) => ({
-  animation: false, textStyle: { fontFamily: css('num') + ',' + css('text') }, grid: { left: 4, right: 30, top: 14, bottom: 4, containLabel: true, ...o.grid },
-  tooltip: { trigger: 'axis', backgroundColor: css('sheet'), borderColor: css('rule'), textStyle: { color: css('ink'), fontSize: 13 }, axisPointer: { lineStyle: { color: css('ink-3') }, type: 'line' }, ...o.tooltip } });
-export const axisX = (data, o = {}) => ({ type: 'category', data, boundaryGap: false, axisLine: { lineStyle: { color: css('rule') } }, axisTick: { show: false }, axisLabel: { color: css('ink-3'), fontSize: 12, hideOverlap: true, ...o.label }, ...o.axis });
-export const axisY = (o = {}) => ({ type: 'value', scale: true, axisLabel: { color: css('ink-3'), fontSize: 12, ...o.label }, splitLine: { lineStyle: { color: css('rule-2') } }, ...o.axis });
-export const lineColors = () => ({ '策略': css('indigo'), '模拟盘': css('indigo'), '股池等权': css('hot'), '沪深300': css('violet'), '中证1000': css('down'), '中证全指': css('ink-3') });
+  animation: fresh.on, animationDuration: 1300, animationEasing: 'cubicOut', animationDurationUpdate: 0, textStyle: { fontFamily: css('text') }, grid: { left: 4, right: 30, top: 14, bottom: 4, containLabel: true, ...o.grid },
+  tooltip: { trigger: 'axis', backgroundColor: css('sheet'), borderWidth: 0, padding: [10, 14], extraCssText: 'border-radius:10px;box-shadow:0 14px 40px #0008', textStyle: { color: css('ink'), fontSize: 14 }, axisPointer: { lineStyle: { color: css('ink-3') }, type: 'line' }, ...o.tooltip } });
+export const axisX = (data, o = {}) => ({ type: 'category', data, boundaryGap: false, axisLine: { lineStyle: { color: css('rule') } }, axisTick: { show: false }, axisLabel: { color: css('ink-3'), fontSize: 13, hideOverlap: true, ...o.label }, ...o.axis });
+export const axisY = (o = {}) => ({ type: 'value', scale: true, axisLabel: { color: css('ink-3'), fontSize: 13, ...o.label }, splitLine: { lineStyle: { color: css('rule-2') } }, ...o.axis });
+export const lineColors = () => ({ '策略': css('moon'), '模拟盘': css('moon'), '股池等权': css('blue'), '沪深300': css('rose'), '中证1000': css('cyan'), '中证全指': css('mid') });
