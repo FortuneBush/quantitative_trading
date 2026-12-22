@@ -107,3 +107,23 @@ def test_capital_samples_use_last_close_before_period_end():
     out = _capital_samples(pd.DataFrame({"report_date": ["2017-12-31", "2018-03-31", "2018-06-30"], "shares": [1e8, 2e8, 4e8]}), bars)
     assert out["trade_date"].tolist() == ["2018-03-31", "2018-06-30"]       # 上市前没有价格
     assert out["total_mv"].tolist() == pytest.approx([20.0, 20.0])
+
+
+def test_financial_companies_use_other_line_names():
+    """银行 / 券商报表的科目名不同，漏掉就没有归母净利润和净资产。"""
+
+    from q_platform.data.akshare_fetcher import AkShareFetcher
+
+    class Sina:
+        def stock_financial_report_sina(self, symbol, statement):
+            base = {"报告日": ["20251231"], "公告日期": ["20260327"], "是否审计": ["是"]}
+            return pd.DataFrame(dict(base, **{
+                "利润表": {"净利润": [100.0], "归属于母公司的净利润": [98.0], "少数股东权益": [2.0]},
+                "资产负债表": {"资产总计": [1000.0], "负债合计": [900.0], "所有者权益": [""], "所有者权益合计": [100.0],
+                          "归属于母公司的股东权益合计": [95.0], "股本": [50.0]},
+                "现金流量表": {"经营活动产生的现金流量净额": [10.0]}}[statement]))
+
+    out = AkShareFetcher(ak_module=Sina(), rpm=60000).fetch_financial_report("601318")
+    row = out.iloc[0]
+    assert (row["net_profit"], row["net_profit_attr"], row["equity"], row["equity_attr"]) == (100.0, 98.0, 100.0, 95.0)
+    assert row["bvps"] == pytest.approx(1.9) and out.attrs["share_capital"] == {"2025-12-31": 50.0}

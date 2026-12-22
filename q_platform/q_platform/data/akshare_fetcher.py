@@ -437,6 +437,14 @@ class AkShareFetcher(BaseFetcher):
             raise ValueError(f"{symbol}: 查询时段没有有效估值")
         return daily[values].sort_index().reset_index().assign(symbol=symbol)
 
+    # 银行、券商、保险的报表科目叫法不同（新浪）；统一到一般企业的名称。规范名称本身有值时以它为准。
+    _FINANCIAL_ALIASES = {
+        "归属于母公司的净利润": "归属于母公司所有者的净利润",
+        "归属于母公司股东的权益": "归属于母公司股东权益合计", "归属于母公司的股东权益合计": "归属于母公司股东权益合计",
+        "股东权益": "所有者权益(或股东权益)合计", "所有者权益": "所有者权益(或股东权益)合计", "所有者权益合计": "所有者权益(或股东权益)合计",
+        "股本": "实收资本(或股本)", "实收资本净额": "实收资本(或股本)",
+    }
+
     def fetch_financial_report(self, symbol: str) -> Any:
         """Fetch and combine Sina income, balance and cash-flow statements."""
         pd = _pd()
@@ -466,6 +474,11 @@ class AkShareFetcher(BaseFetcher):
             response = self._retry(financial_api, full_symbol, statement)
             if response is None or response.empty or "报告日" not in response:
                 raise ValueError(f"{symbol}: 未返回{statement}")
+            response = response.copy()
+            for alias, name in self._FINANCIAL_ALIASES.items():
+                if alias in response:
+                    value = pd.to_numeric(response[alias], errors="coerce")
+                    response[name] = pd.to_numeric(response[name], errors="coerce").combine_first(value) if name in response else value
             frame = response.loc[:, response.columns.intersection(mapping)].rename(columns=mapping).copy()
             frame["report_date"] = pd.to_datetime(frame["report_date"].astype(str), errors="coerce")
             frame["announce_date"] = pd.to_datetime(frame["announce_date"].astype(str), errors="coerce") if "announce_date" in frame else pd.NaT
