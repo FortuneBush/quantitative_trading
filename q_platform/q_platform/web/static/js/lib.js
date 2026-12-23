@@ -77,10 +77,11 @@ export function countUp(el, to, format) {
   const from = performance.now(); requestAnimationFrame(function step(t) { const k = Math.min(1, Math.max(0, (t - from) / 1400)); el.textContent = format(to * (1 - (1 - k) ** 4)); if (k < 1) requestAnimationFrame(step); });
   return el;
 }
-export function chart(height, build) {
+// ready(inst)：图表实例建好后调用一次，用来挂点击等事件
+export function chart(height, build, ready) {
   const el = h('div', { class: 'chart', style: { height: height + 'px' } });
   let inst = null;
-  const item = { el, draw() { if (!el.isConnected) return; inst ||= echarts.init(el, null, { renderer: 'canvas' }); inst.setOption(build(), true); },
+  const item = { el, draw() { if (!el.isConnected) return; if (!inst) { inst = echarts.init(el, null, { renderer: 'canvas' }); ready?.(inst); } inst.setOption(build(), true); },
     resize() { inst?.resize(); }, drop() { inst?.dispose(); inst = null; live.delete(item); obs.disconnect(); }, get inst() { return inst; } };
   const obs = new ResizeObserver(() => { if (!el.isConnected) return; inst ? inst.resize() : item.draw(); });
   obs.observe(el); live.add(item); el.chart = item;

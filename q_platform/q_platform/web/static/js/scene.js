@@ -4,7 +4,7 @@ import { h, get, rgb } from './lib.js';
 const GROUND = '#0b1524', PAD = 60;
 // 天色：天顶、上空、霞光、地平线
 const SKIES = {
-  dusk: ['#13203a', '#3f5078', '#a98494', '#f1bf98'], dawn: ['#162743', '#4a6388', '#c58f86', '#ffcf9c'], teal: ['#0e2033', '#28566c', '#7fa39f', '#ecd0a2'], rose: ['#1b1d3b', '#574d7c', '#b67e93', '#f3b9a0'],
+  dusk: ['#13203a', '#3f5078', '#a98494', '#f1bf98'], glow: ['#152440', '#45597f', '#b98a8c', '#f8c89b'], dawn: ['#162743', '#4a6388', '#c58f86', '#ffcf9c'], teal: ['#0e2033', '#28566c', '#7fa39f', '#ecd0a2'], rose: ['#1b1d3b', '#574d7c', '#b67e93', '#f3b9a0'],
   violet: ['#11122c', '#363769', '#8270a3', '#dcabb6'], ice: ['#0a1730', '#214269', '#6289a9', '#c9d6d2'], night: ['#080f1e', '#172c4e', '#405e83', '#93a9bb'],
 };
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -100,5 +100,5 @@ export async function scene({ sky = 'dusk', full = false, main, far, moon = {} }
   return el;
 }
 // 内页页首：标题写在天上，近山是本页的数据
-const MOON = { dawn: [.66, .45], teal: [.71, .37], rose: [.76, .31], violet: [.81, .28], ice: [.86, .31], night: [.90, .38] };        // 逐页沿弧线西行
+const MOON = { glow: [.61, .52], dawn: [.66, .45], teal: [.71, .37], rose: [.76, .31], violet: [.81, .28], ice: [.86, .31], night: [.90, .38] };        // 逐页沿弧线西行
 export const masthead = (title, sub, options, note) => scene({ moon: { x: MOON[options.sky][0], y: MOON[options.sky][1] }, ...options }, h('div', { class: 'say' }, h('h1', {}, title), sub ? h('p', {}, sub) : null), note ? h('p', { class: 'legend' }, note) : null);

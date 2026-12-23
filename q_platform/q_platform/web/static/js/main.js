@@ -1,5 +1,6 @@
 import { h, get, pct, num, dir, clock, sweepCharts, fresh } from './lib.js';
 import overview from './views/overview.js';
+import atlas from './views/atlas.js';
 import market from './views/market.js';
 import news from './views/news.js';
 import paper from './views/paper.js';
@@ -7,7 +8,7 @@ import strategies from './views/strategies.js';
 import factors from './views/factors.js';
 import system from './views/system.js';
 
-const PAGES = [['overview', '总览', overview], ['market', '行情与热点', market], ['news', '资讯', news], ['paper', '模拟盘', paper], ['strategies', '策略', strategies], ['factors', '因子', factors], ['system', '数据与系统', system]];
+const PAGES = [['overview', '总览', overview], ['atlas', '大盘', atlas], ['market', '行情与热点', market], ['news', '资讯', news], ['paper', '模拟盘', paper], ['strategies', '策略', strategies], ['factors', '因子', factors], ['system', '数据与系统', system]];
 const nav = document.getElementById('nav'), view = document.getElementById('view'), feed = document.getElementById('feed'), top = document.getElementById('top');
 nav.append(...PAGES.map(([id, label]) => h('a', { href: '#/' + id, 'data-id': id }, label)));
 
