@@ -295,3 +295,84 @@ def test_stock_with_most_factors_missing_gets_no_score():
     parts = [np.array([0.4, 0.1])] + [np.array([np.nan, 0.1])] * 4
     out = _combine(parts, np.full(5, 0.2))
     assert np.isnan(out[0]) and out[1] == pytest.approx(0.1)
+
+
+def test_exclusion_removes_lowest_scored_fraction_but_not_unscored():
+    from q_platform.strategy.signals import excluded
+
+    screen = np.array([0.5, -0.4, np.nan, 0.1, -0.2, 0.3, np.nan, -0.5, 0.2, 0.0, 0.4, -0.1])
+    mask = np.ones(12, bool)
+    mask[7] = False                                                  # 分数最低的那只不在股池里
+    assert list(np.where(excluded(screen, mask, 0.25))[0]) == [1, 4]  # 9 只有分数 → 排除 2 只；没有分数的两只不动
+    assert not excluded(screen, mask, 0.1).any()                     # 9 × 10% 向下取整是 0
+
+
+def test_exclusion_blanks_scores_on_signal_rows_without_using_later_data():
+    from dataclasses import replace
+
+    from q_platform.strategy.library import Exclusion
+    from q_platform.strategy.runner import apply_exclusion
+
+    rng = np.random.default_rng(3)
+    returns = rng.normal(0, 0.02, (120, 50))
+    spec = replace(STRATEGIES["reversal_small_w"], top_n=5, exclude=Exclusion((("mom_20", 1),), 0.2))
+    m = MarketData(make_panel(returns))
+    pool = np.ones((120, 50), bool)
+    pool[:, 45:] = False
+    score = np.tile(np.arange(50, dtype=float), (120, 1))
+    stats = apply_exclusion(m, spec, pool, [80, 100], score)
+    gone = np.isnan(score)
+    assert gone[80].sum() == gone[100].sum() == 9 and not gone[80, 45:].any()       # 股池 45 只的 20%，股池外的不碰
+    assert not np.delete(gone, [80, 100], axis=0).any()                             # 只改调仓日
+    assert stats["removed"] == 9 and stats["removed_share"] == pytest.approx(0.2) and stats["unscored_share"] == 0
+    assert stats["top_hit"] == (gone[80, 40:45].sum() + gone[100, 40:45].sum()) / 2  # 原本最高分的 5 只里挡掉几只
+
+    changed = returns.copy()
+    changed[101:] = rng.normal(0.05, 0.08, changed[101:].shape)                     # 调仓日之后的走势完全不同
+    other = np.tile(np.arange(50, dtype=float), (120, 1))
+    apply_exclusion(MarketData(make_panel(changed)), spec, pool, [80, 100], other)
+    assert (np.isnan(other) == gone).all()
+
+    plain = np.tile(np.arange(50, dtype=float), (120, 1))
+    assert apply_exclusion(m, STRATEGIES["reversal_small_w"], pool, [80, 100], plain) == {} and np.isfinite(plain).all()
+    assert spec.factor_names == [n for n, _ in spec.factors]                        # 排除用的因子已在打分因子里，不重复
+
+
+def test_excluded_holding_is_sold_at_next_rebalance_even_inside_buffer():
+    m = market(np.zeros((30, 6)))
+    score = np.tile(np.arange(6, 0, -1, dtype=float), (30, 1))       # 第 0 只最好
+    cfg = exact(top_n=1, hold_ratio=1.0, until_next_signal=True)
+    kept = run_backtest(m, score, all_pool(m), [5, 10, 15], cfg)
+    sells = kept.trades[kept.trades.side == "sell"]
+    assert list(sells.symbol) == [m.symbols[0]] and list(sells.date) == [m.dates[19]]   # 不排除时一直拿到最后一笔到期
+    score[10, 0] = np.nan                                            # 第 10 行被排除条件挡掉
+    res = run_backtest(m, score, all_pool(m), [5, 10, 15], cfg)
+    first = res.trades[res.trades.side == "sell"].iloc[0]
+    assert (first.symbol, first.date) == (m.symbols[0], m.dates[11])                    # 缓冲再宽也不留
+    assert m.symbols[1] in set(res.trades[(res.trades.date == m.dates[11]) & (res.trades.side == "buy")].symbol)
+
+
+def test_exclusion_study_rules():
+    from q_platform.factors import selection
+    from q_platform.factors.library import fields_for
+    from q_platform.strategy import exclusion
+    from q_platform.strategy.runner import _jsonable
+
+    base, main = exclusion.variant(None), exclusion.variant(exclusion.FRACTION)
+    assert base is STRATEGIES[exclusion.BASE] and base.exclude is None
+    assert main.name == "reversal_screen_w" and main.exclude.fraction == 0.2 and exclusion.variant(0.1).name != main.name
+    assert (main.factors, main.top_n, main.hold_ratio, main.freq, main.pool) == (base.factors, base.top_n, base.hold_ratio, base.freq, base.pool)
+    assert {n for n, _ in exclusion.SCREEN} < set(selection.CANDIDATES) and "roe_ttm" not in main.factor_names
+    assert {"div_cash", "fin_equity_attr", "fin_operating_cf_ttm"} <= set(fields_for(main.factor_names))
+    assert "排除：" in main.describe() and "reversal_screen_w" not in STRATEGIES   # 没看留出段之前不登记，也不计入试验次数
+
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2015-01-01", "2022-12-30")]
+    rng = np.random.default_rng(5)
+    plain = pd.Series(rng.normal(0.0004, 0.012, len(days)), index=days)
+    noise = pd.Series(rng.normal(0, 0.002, len(days)), index=days)
+    better = exclusion.paired(plain + 0.0002 + noise, plain)
+    assert better["years"] == 8 and better["diff_annual"] == pytest.approx(0.0002 * 244, abs=0.02) and exclusion.judge(better)["passed"]
+    assert not exclusion.judge(exclusion.paired(plain - 0.0002 + noise, plain))["passed"]
+    assert not exclusion.judge(dict(better, info_ratio=0.29))["passed"] and not exclusion.judge(dict(better, better_years=4))["passed"]
+    assert not exclusion.judge(dict(better, info_ratio=float("nan")))["passed"]
+    assert _jsonable({"a": [{"b": float("nan")}, (1.0, np.float64(2.0))]}) == {"a": [{"b": None}, [1.0, 2.0]]}

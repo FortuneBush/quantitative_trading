@@ -18,7 +18,7 @@ from q_platform.strategy import metrics
 from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
 from q_platform.strategy.cost import CostModel
 from q_platform.strategy.library import EXTRA_TRIALS, STEP, STRATEGIES, StrategySpec
-from q_platform.strategy.signals import Composite, composite
+from q_platform.strategy.signals import Composite, composite, excluded
 from q_platform.universe.pool import PoolData, build_pool, rebalance_dates
 
 # 用全收益指数（含分红再投资）：策略和股池等权都按后复权价算，本来就含分红，拿价格指数比会高估超额
@@ -66,6 +66,39 @@ class Outcome:
     verdict: str = ""
     reasons: List[str] = field(default_factory=list)
     gate: Dict[str, Any] = field(default_factory=dict)
+    screen: Dict[str, float] = field(default_factory=dict)   # 排除条件的统计（没有排除条件时为空）
+
+
+def apply_exclusion(m: MarketData, spec: StrategySpec, pool: np.ndarray, rows: Sequence[int], score: np.ndarray) -> Dict[str, float]:
+    """按 spec.exclude 把被排除的股票在调仓日的分数改成缺失（就地修改 score），返回每个调仓日的平均情况。
+
+    排除分数只用调仓日当天及以前的数据（和打分用的是同一个 composite）；股池等权基准不受影响。
+    """
+
+    if spec.exclude is None:
+        return {}
+    screen = composite(m, spec.exclude.factors, pool, rows, neutralize_size=True).score
+    removed, unscored, members, hit = [], [], [], []
+    for r in rows:
+        out = excluded(screen[r], pool[r], spec.exclude.fraction)
+        ok = pool[r] & np.isfinite(score[r])
+        top = np.where(ok)[0][np.argsort(-score[r][ok], kind="stable")[:spec.top_n]]
+        hit.append(float(out[top].sum()))
+        removed.append(float(out.sum()))
+        unscored.append(float((pool[r] & ~np.isfinite(screen[r])).sum()))
+        members.append(float(pool[r].sum()))
+        score[r, out] = np.nan
+    total = max(1.0, float(np.sum(members)))
+    return {"removed": float(np.mean(removed)) if rows else 0.0, "removed_share": float(np.sum(removed)) / total,
+            "unscored_share": float(np.sum(unscored)) / total, "top_hit": float(np.mean(hit)) if rows else 0.0}
+
+
+def _screen_note(spec: StrategySpec, screen: Dict[str, float]) -> List[str]:
+    if not screen:
+        return []
+    return ["排除条件：平均每个调仓日排除 {:.0f} 只（股池的 {:.0%}），原本分数最高的 {} 只里有 {:.1f} 只被挡掉；"
+            "另有 {:.1%} 的股票算不出排除分数，没有被排除".format(screen["removed"], screen["removed_share"], spec.top_n,
+                                                 screen["top_hit"], screen["unscored_share"])]
 
 
 def _index_returns(data: PoolData, dates: Sequence[str]) -> pd.DataFrame:
@@ -93,10 +126,10 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     if len(trading) < 60:
         raise ValueError("{} ~ {} 交易日太少".format(start, end))
     signal_dates = [d for d in rebalance_dates(calendar, trading[0], end, spec.freq) if d < trading[-1]]
-    lookback = max(FACTORS[n].lookback for n, _ in spec.factors) + TIMING_WARMUP
+    lookback = max(FACTORS[n].lookback for n in spec.factor_names) + TIMING_WARMUP
     first = calendar[max(0, position[trading[0]] - lookback)]
     log("{}：加载 {} ~ {} 行情…".format(spec.name, first, end))
-    m = MarketData(data.panel(first, end, fields_for([n for n, _ in spec.factors], "down_limit")))
+    m = MarketData(data.panel(first, end, fields_for(spec.factor_names, "down_limit")))
     row = {d: i for i, d in enumerate(m.dates)}
     col = {s: i for i, s in enumerate(m.symbols)}
 
@@ -111,6 +144,7 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     log("{}：合成因子分数…".format(spec.name))
     comp: Composite = composite(m, spec.factors, pool, rows, weighting=spec.weighting, horizon=spec.hold_days,
                                 neutralize_size=spec.neutralize_size)
+    screen = apply_exclusion(m, spec, pool, rows, comp.score)
     exposure = None
     if spec.timing is not None:
         trend = timing_signals(m)["trend"].to_numpy()
@@ -146,7 +180,8 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     benchmarks = pd.DataFrame({"股池等权": ew}, index=trading).join(_index_returns(data, trading))
 
     outcome = Outcome(spec, trading[0], trading[-1], dev_end, config, result, returns, benchmarks, comp.weights,
-                      pool_result.notes + comp.notes, float(pool_result.diagnostics["final"].mean()))
+                      pool_result.notes + comp.notes + _screen_note(spec, screen), float(pool_result.diagnostics["final"].mean()),
+                      screen=screen)
     _summarize(outcome, rules)
     return outcome
 
@@ -290,6 +325,8 @@ def save(o: Outcome, out_dir: Path) -> Dict[str, str]:
 def _jsonable(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, (np.floating, np.integer)):
@@ -326,9 +363,9 @@ def score_on(data: PoolData, spec: StrategySpec, day: str):
     calendar = data.calendar
     position = {d: i for i, d in enumerate(calendar)}
     history = 60 if spec.weighting == "fixed" else 400
-    lookback = max(FACTORS[n].lookback for n, _ in spec.factors) + TIMING_WARMUP + history
+    lookback = max(FACTORS[n].lookback for n in spec.factor_names) + TIMING_WARMUP + history
     first = calendar[max(0, position[day] - lookback)]
-    m = MarketData(data.panel(first, day, fields_for([n for n, _ in spec.factors], "down_limit")))
+    m = MarketData(data.panel(first, day, fields_for(spec.factor_names, "down_limit")))
     row = {d: i for i, d in enumerate(m.dates)}
     col = {s: i for i, s in enumerate(m.symbols)}
     if spec.weighting == "ic":
@@ -344,6 +381,7 @@ def score_on(data: PoolData, spec: StrategySpec, day: str):
         pool[members["trade_date"].map(row).to_numpy(), members["symbol"].map(col).to_numpy()] = True
     comp = composite(m, spec.factors, pool, [row[d] for d in dates], weighting=spec.weighting, horizon=spec.hold_days,
                      neutralize_size=spec.neutralize_size)
+    apply_exclusion(m, spec, pool, [row[day]], comp.score)
     return m, row[day], pool[row[day]], comp.score[row[day]]
 
 

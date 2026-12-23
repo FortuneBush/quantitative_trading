@@ -36,6 +36,27 @@ class TimingRule:
 
 
 @dataclass(frozen=True)
+class Exclusion:
+    """排除条件：这些因子按给定方向等权合成（市值中性）后，股池里分数最低的 fraction 不买，已持有的到下一个调仓日卖出。
+
+    算不出分数的股票（没有近期财报、净资产为负等）不因此被排除：缺失不等于差。
+    """
+
+    factors: Tuple[Tuple[str, int], ...]
+    fraction: float = 0.2
+
+    def __post_init__(self) -> None:
+        if not self.factors or not 0.0 < self.fraction < 1.0:
+            raise ValueError("排除条件要有因子，比例在 0 和 1 之间")
+
+    def describe(self) -> str:
+        from q_platform.factors.library import FACTORS
+
+        return "{}等权合成（市值中性）后，股池里最差的 {:.0%} 不买、已持有的卖出".format(
+            "、".join(FACTORS[n].label for n, _ in self.factors), self.fraction)
+
+
+@dataclass(frozen=True)
 class StrategySpec:
     name: str
     label: str
@@ -50,7 +71,14 @@ class StrategySpec:
     hold_ratio: Optional[float] = None    # 持仓缓冲：排名仍在股池前这个比例内就不换（只用于单笔在途的策略）
     timing: Optional[TimingRule] = None
     buy_gap_limit: Optional[float] = None
+    exclude: Optional[Exclusion] = None   # 排除条件：先把基本面最差的一批挡在外面，再按分数选
     tags: Tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def factor_names(self) -> List[str]:
+        """打分和排除一共要算哪些因子。"""
+
+        return list(dict.fromkeys([n for n, _ in self.factors] + [n for n, _ in (self.exclude.factors if self.exclude else ())]))
 
     @property
     def tranches(self) -> int:
@@ -78,6 +106,8 @@ class StrategySpec:
             parts.append("择时：" + self.timing.describe())
         if self.buy_gap_limit is not None:
             parts.append("开盘涨幅 ≥ {:.0%} 不买".format(self.buy_gap_limit))
+        if self.exclude is not None:
+            parts.append("排除：" + self.exclude.describe())
         return "；".join(parts)
 
 

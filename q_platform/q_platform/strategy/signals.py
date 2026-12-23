@@ -45,6 +45,17 @@ def centered_rank(values: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return out
 
 
+def excluded(screen: np.ndarray, mask: np.ndarray, fraction: float) -> np.ndarray:
+    """mask 内 screen 有值的股票里，分数最低的 fraction（向下取整）为 True。没有分数的不排除。"""
+
+    out = np.zeros(screen.shape, dtype=bool)
+    cols = np.where(mask & np.isfinite(screen))[0]
+    k = int(len(cols) * fraction)
+    if k:
+        out[cols[np.argsort(screen[cols], kind="stable")[:k]]] = True
+    return out
+
+
 def _rank_ic(x: np.ndarray, y: np.ndarray) -> float:
     ok = np.isfinite(x) & np.isfinite(y)
     if ok.sum() < 30:

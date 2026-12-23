@@ -4,6 +4,7 @@
     python -m q_platform.strategy run --strategy reversal_w --start 2015-01-01
     python -m q_platform.strategy run --all --capital 300000 --out data/strategy
     python -m q_platform.strategy picks --strategy reversal_w            # 最新交易日收盘后的选股清单
+    python -m q_platform.strategy exclude                                # 基本面排除条件：只在研发段比较加与不加
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from q_platform.strategy import library
 from q_platform.strategy.cost import CostModel
-from q_platform.strategy.runner import compare, compare_saved, latest_picks, run_strategy, save
+from q_platform.strategy.runner import _jsonable, compare, compare_saved, latest_picks, run_strategy, save
 from q_platform.universe.pool import PoolData
 
 
@@ -47,6 +48,8 @@ def main(argv=None) -> int:
     picks.add_argument("--strategy", required=True)
     picks.add_argument("--date", default=None)
     picks.add_argument("--held", default="", help="手里已有的股票代码，逗号分隔；会标出继续持有的和该卖的")
+    screen = sub.add_parser("exclude", help="基本面排除条件加到反转策略上有没有用（只用研发段，规则见 strategy/exclusion.py）")
+    screen.add_argument("--out", default="data/strategy")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -54,6 +57,17 @@ def main(argv=None) -> int:
             print("{:<20} {}".format(spec.name, spec.label))
             print("    " + spec.description)
             print("    " + spec.describe())
+        return 0
+
+    if args.command == "exclude":
+        from q_platform.strategy import exclusion
+
+        result = exclusion.study(args.clean)
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        (Path(args.out) / "exclusion.json").write_text(json.dumps(_jsonable(result), ensure_ascii=False, indent=2), encoding="utf-8")
+        text = exclusion.report(result)
+        (Path(args.out) / "exclusion.md").write_text(text, encoding="utf-8")
+        print(text)
         return 0
 
     if args.command == "compare":
