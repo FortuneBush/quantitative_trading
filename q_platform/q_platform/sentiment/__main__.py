@@ -70,7 +70,8 @@ def main(argv=None) -> int:
                     got = store.collect_news(conn, ak)
                     failed += sum(isinstance(v, str) for v in got.values())
                     print("快讯新增：", got)
-                    for label, job in (("人气榜", lambda: store.collect_hot(conn, ak)), ("新闻联播", lambda: store.collect_cctv(conn, ak, store.recent_days(3)))):
+                    names = store.stock_names(Path(args.clean).with_name("market.db"))
+                    for label, job in (("人气榜", lambda: store.collect_hot(conn, names)), ("新闻联播", lambda: store.collect_cctv(conn, ak, store.recent_days(3)))):
                         try:
                             print(label + "：", job())
                         except Exception as exc:  # noqa: BLE001

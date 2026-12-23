@@ -160,3 +160,53 @@ def test_industry_table_rejects_broken_files(tmp_path):
         industry.store(conn, pd.DataFrame({"股票代码": ["1"], "计入日期": ["x"], "行业代码": ["y"]}), names)
     good = pd.DataFrame({"股票代码": [str(i) for i in range(1, 5201)], "计入日期": "2020-01-01 00:00:00", "行业代码": "110101"})
     assert industry.store(conn, good, names)["stocks"] == 5200 and industry.level2_names(conn) == {"1101": "种植业"}
+
+
+def test_hot_ranks_come_from_the_rank_endpoint_only_and_names_from_our_own_data(tmp_path, monkeypatch):
+    import sqlite3
+
+    import requests
+
+    calls = []
+
+    class Answer:
+        def __init__(self, data):
+            self.data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": self.data}
+
+    def post(url, json=None, timeout=None):
+        calls.append((url, json["pageSize"], timeout))
+        return Answer([{"sc": "SZ000158", "rk": 1}, {"sc": "SH600519", "rk": 2}, {"sc": "SZ300750", "rk": 3}])
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: pytest.fail("不该再向 push2 取简称和价格"))
+    assert store.fetch_hot() == [(1, "000158"), (2, "600519"), (3, "300750")]
+    assert calls == [(store.HOT_URL, 100, 15.0)]
+
+    market = tmp_path / "market.db"
+    raw = sqlite3.connect(market)
+    raw.execute("CREATE TABLE instruments (symbol TEXT PRIMARY KEY, name TEXT, asset_type TEXT)")
+    raw.executemany("INSERT INTO instruments VALUES (?,?,?)", [("000158", "常山 北明", "stock"), ("600519", "贵州茅台", "stock"), ("510300", "沪深300ETF", "etf")])
+    raw.commit()
+    raw.close()
+    names = store.stock_names(market)
+    assert names == {"000158": "常山北明", "600519": "贵州茅台"} and store.stock_names(tmp_path / "none.db") == {}
+
+    conn = store.connect(str(tmp_path / "h.db"))
+    monkeypatch.setattr(store, "now", lambda: datetime(2026, 12, 23, 15, 30, tzinfo=SHANGHAI))
+    assert store.collect_hot(conn, names) == 3
+    assert conn.execute("SELECT rank, symbol, name FROM hot_stocks ORDER BY rank").fetchall() == [
+        (1, "000158", "常山北明"), (2, "600519", "贵州茅台"), (3, "300750", None)]             # 查不到简称就留空
+    monkeypatch.setattr(store, "now", lambda: datetime(2026, 12, 23, 16, 0, tzinfo=SHANGHAI))
+    assert store.collect_hot(conn, {}, lambda: [(1, "600519"), (2, "000001")]) == 2          # 没给简称：沿用以前采到过的
+    assert conn.execute("SELECT rank, symbol, name FROM hot_stocks WHERE taken_at = '2026-12-23 16:00:00' ORDER BY rank").fetchall() == [
+        (1, "600519", "贵州茅台"), (2, "000001", None)]
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Answer([]))
+    with pytest.raises(ValueError, match="人气榜"):
+        store.fetch_hot()

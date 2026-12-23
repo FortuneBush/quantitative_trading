@@ -217,13 +217,52 @@ def collect_news(conn: sqlite3.Connection, ak: Any, sources: Optional[Dict[str, 
     return result
 
 
-def collect_hot(conn: sqlite3.Connection, ak: Any) -> int:
-    f = ak.stock_hot_rank_em()
+HOT_URL = "https://emappdata.eastmoney.com/stockrank/getAllCurrentList"
+HOT_QUERY = {"appId": "appId01", "globalId": "786e4c21-70dc-435a-93bb-38", "marketType": "", "pageNo": 1, "pageSize": 100}
+
+
+def fetch_hot(timeout: float = 15.0) -> List[Tuple[int, str]]:
+    """东财人气榜前 100 名：(排名, 6 位代码)。
+
+    只请求排名接口。akshare 的 stock_hot_rank_em 接着还要向 push2.eastmoney.com 取简称和价格，那个接口经代理基本不通，
+    它一失败整张榜就丢了（2026-12-23 全天如此）；简称用自己库里的，见 collect_hot。
+    """
+
+    import requests
+
+    answer = requests.post(HOT_URL, json=HOT_QUERY, timeout=timeout)
+    answer.raise_for_status()
+    rows = [(int(r["rk"]), str(r["sc"])[-6:]) for r in answer.json().get("data") or []]
+    if not rows or any(not re.fullmatch(r"\d{6}", symbol) for _, symbol in rows):
+        raise ValueError("人气榜返回的内容不对")
+    return rows
+
+
+def stock_names(market: Path) -> Dict[str, str]:
+    """原始库里的股票简称（代码 -> 简称）；库不在或读不了就返回空，由调用方决定怎么办。"""
+
+    if not market.exists():
+        return {}
+    conn = sqlite3.connect("file:{}?mode=ro".format(market.as_posix()), uri=True)
+    try:
+        return {s: re.sub(r"\s+", "", n) for s, n in conn.execute("SELECT symbol, name FROM instruments WHERE asset_type = 'stock' AND name IS NOT NULL")}
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
+def collect_hot(conn: sqlite3.Connection, names: Optional[Dict[str, str]] = None,
+                fetch: Callable[[], Sequence[Tuple[int, str]]] = fetch_hot) -> int:
+    """记一次人气榜快照。names 是代码 -> 简称；查不到的沿用以前采到过的简称，再没有就留空，不编。"""
+
+    rows = fetch()
+    known = dict(conn.execute("SELECT symbol, name FROM hot_stocks WHERE name IS NOT NULL AND name != '' ORDER BY taken_at"))
+    known.update({s: n for s, n in (names or {}).items() if n})
     seen = stamp()
     with conn:
-        conn.executemany("INSERT OR REPLACE INTO hot_stocks VALUES (?,?,?,?)",
-                         [(seen, int(r["当前排名"]), str(r["代码"])[-6:], _clean(r["股票名称"])) for r in f.to_dict("records")])
-    return len(f)
+        conn.executemany("INSERT OR REPLACE INTO hot_stocks VALUES (?,?,?,?)", [(seen, rank, symbol, known.get(symbol)) for rank, symbol in rows])
+    return len(rows)
 
 
 def collect_cctv(conn: sqlite3.Connection, ak: Any, days: Sequence[str]) -> Dict[str, Any]:

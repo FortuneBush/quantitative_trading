@@ -23,7 +23,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -493,10 +492,10 @@ class Live:
         return ""
 
     def _hot(self) -> str:
-        """人气榜接口经代理常失败：最多等 20 秒，不拖慢快讯。"""
+        """人气榜只取排名接口，简称用自己的（见 store.fetch_hot）；最多等 20 秒，不拖慢快讯。"""
 
-        frame = bounded(self.ak.stock_hot_rank_em, 20)
-        return "{} 只".format(store.collect_hot(self.conn, SimpleNamespace(stock_hot_rank_em=lambda: frame)))
+        rows = bounded(store.fetch_hot, 20)
+        return "{} 只".format(store.collect_hot(self.conn, self.board.names, lambda: rows))
 
     def _daily(self, now: datetime) -> None:
         """每天一次的：21 点后的新闻联播，18 点后的题材成分快照。"""

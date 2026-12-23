@@ -253,7 +253,7 @@ def render(result: Dict[str, Any], conn: sqlite3.Connection) -> str:
         if cited:
             lines += ["", "相关快讯："] + ["- **{}** {} {}".format(name, when[5:16], title) for name, when, title in cited[:10]]
     if result["hot"]:
-        lines += ["", "## 人气榜前十", "", "、".join("{}（{}）".format(name, symbol) for _, symbol, name in result["hot"])]
+        lines += ["", "## 人气榜前十", "", "、".join("{}（{}）".format(name, symbol) if name else symbol for _, symbol, name in result["hot"])]
     board = scoreboard(conn)
     lines += ["", "## 预测成绩单", ""]
     if board:
