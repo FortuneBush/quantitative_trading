@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from q_platform.sentiment import atlas, daily, groups, store
+from q_platform.sentiment import atlas, brief, daily, groups, store
 from q_platform.sentiment import mood as moods
 from q_platform.sentiment.tagging import KEY_LEVEL, Tagger, heating
 from q_platform.universe.pool import PoolData
@@ -320,6 +320,18 @@ class Board:
             self.calendar, self.last_date = calendar, data.last_date
             self.names = {s: n for s, n in data.conn.execute(
                 "SELECT symbol, name FROM raw.instruments WHERE asset_type = 'stock' AND COALESCE(source, '') != 'baostock_delisted'") if s[0] in "036"}
+            tail = mood.iloc[-atlas.DAYS:]                                # 总览页"近期"用的序列和指数收盘
+            self.mood_tail: Dict[str, List[Any]] = {k: [None if v != v else float(v) for v in tail[k]] for k in ("temperature", "limit_up", "limit_down", "amount")}
+            self.mood_tail["dates"] = [str(d) for d in tail.index]
+            self.index_tail: Dict[str, Dict[str, List[Any]]] = {}
+            for code in INDICES:
+                try:
+                    rows = data.conn.execute("SELECT trade_date, close FROM raw.index_bars WHERE index_code = ? AND trade_date <= ? AND close > 0 "
+                                             "ORDER BY trade_date DESC LIMIT ?", (code[2:], data.last_date, atlas.DAYS + 1)).fetchall()[::-1]
+                except sqlite3.Error:
+                    rows = []
+                if rows:
+                    self.index_tail[code[2:]] = {"dates": [r[0] for r in rows], "close": [float(r[1]) for r in rows]}
             try:                                                          # 大盘页一天算一次的部分；算不出来不影响别的
                 self.atlas: Optional[atlas.Atlas] = atlas.build(data, conn, panel, store.now().strftime("%Y-%m-%d"))
             except Exception:  # noqa: BLE001
@@ -462,6 +474,7 @@ class Live:
         self.pulse: Optional[Dict[str, float]] = None
         self.filler: Optional[subprocess.Popen] = None
         self.atlas_key: Optional[Tuple[str, str]] = None
+        self.atlas_view: Optional[Dict[str, Any]] = None              # 最近一次的全市场汇总（不含个股），总览页的归纳用
         self.fill_tries: Dict[str, int] = {}
 
     def _run(self, name: str, label: str, job: Callable[[], Any]) -> None:
@@ -515,13 +528,26 @@ class Live:
         if board is None or key == self.atlas_key:
             return
         try:
-            body = json.dumps(board.snapshot(q, store.now()), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            snapshot = board.snapshot(q, store.now())
+            body = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             temporary = self.out / "atlas.json.tmp"
             temporary.write_text(body, encoding="utf-8")
             temporary.replace(self.out / "atlas.json")
-            self.atlas_key = key
+            self.atlas_key, self.atlas_view = key, {k: v for k, v in snapshot.items() if k != "stocks"}
         except Exception:  # noqa: BLE001
             LOG.exception("大盘全景计算失败")
+
+    def _brief(self, hot: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """总览页的归纳：今天和近期的盘面各几句话（见 brief.py）。还没有全市场汇总、或生成出错时为空。"""
+
+        snapshot = getattr(self, "atlas_view", None)
+        if snapshot is None:
+            return None
+        try:
+            return brief.build(snapshot, self.pulse, hot, getattr(self.board, "mood_tail", None), self.feed.indices, getattr(self.board, "index_tail", {}))
+        except Exception:  # noqa: BLE001
+            LOG.exception("归纳生成失败")
+            return None
 
     def _notices(self) -> str:
         rows = fetch_notices(sorted(watch_list()))
@@ -609,7 +635,7 @@ class Live:
                 "quote_time": None if q is None else datetime.strptime(q["time"].max(), "%Y-%m-%d %H:%M:%S").strftime("%m-%d %H:%M"),
                 "hot": hot, "heating": heating(recent, before, 3, min(24.0, max(0.0, span))), "watch": rows,
                 "alerts": alerts(news, notices, q, self.pulse, watch, self.board.names, self.board.temperature, now), "status": dict(self.status),
-                "indices": self.feed.indices, "bins": BIN_LABELS, "coverage": self.coverage}
+                "indices": self.feed.indices, "bins": BIN_LABELS, "coverage": self.coverage, "brief": self._brief(hot)}
 
     def step(self, now: Optional[datetime] = None) -> None:
         now = now or store.now()

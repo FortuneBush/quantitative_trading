@@ -59,7 +59,7 @@ def test_static_groups_use_the_classification_in_force_today():
     assert a.dates == DATES[1:] and a.last_date == "2026-12-22"
     assert a.history[:, a.l1_names.index("银行")] == pytest.approx((100 * 0.01 + 300 * 0.0) / 400)
     assert a.market == pytest.approx(float((CAPS[:5] * DAILY[:5]).sum() / CAPS[:5].sum()))
-    assert a.prev_amount == {DATES[-2]: 5e8, DATES[-1]: 5e8}
+    assert a.prev_amount == {d: 5e8 for d in DATES}
 
 
 def test_snapshot_before_today_reaches_the_clean_database():
@@ -78,7 +78,7 @@ def test_snapshot_before_today_reaches_the_clean_database():
     m = s["market"]
     assert (m["count"], m["up"], m["down"], m["flat"], m["limit_up"]) == (5, 3, 1, 1, 1)
     assert m["pct"] == pytest.approx((100 * .02 - 300 * .01 + 200 * .10 + 80 * .01) / 730, abs=1e-5)
-    assert m["amount"] == 2.5e8 and m["prev_amount"] == 5e8 and m["prev_day"] == "2026-12-22"
+    assert m["amount"] == 2.5e8 and m["prev_amount"] == 5e8 and m["prev_day"] == "2026-12-22" and m["avg_amount"] == 5e8
     assert {x["name"]: x["count"] for x in s["groups"]["board"]} == {"沪市主板": 2, "深市主板": 1, "创业板": 1, "科创板": 1}
     assert [(x["name"], x["count"]) for x in s["groups"]["size"]] == [("大盘 · 前 300", 5)]
     stocks = s["stocks"]                                                    # 没有行业的不进热力图；按流通市值从大到小
@@ -108,7 +108,7 @@ def test_days_missing_between_the_database_and_the_quotes_leave_blanks():
     s = a.snapshot(quotes("2026-12-24", {"600001": 0.02, "600002": -0.01}), datetime(2026, 12, 24, 10, 0))      # 库停在 12-22，12-23 没入库
     bank = by_name(s["groups"]["industry"])["银行"]
     assert s["gap_days"] == ["2026-12-23"] and bank["pct"] is not None and bank["ret5"] is None and bank["ret20"] is None
-    assert s["market"]["prev_amount"] is None and s["market"]["prev_day"] is None and s["stocks"]["ret5"] == [None, None]
+    assert s["market"]["prev_amount"] is None and s["market"]["prev_day"] is None and s["market"]["avg_amount"] is None and s["stocks"]["ret5"] == [None, None]
     r = s["rotation"]
     assert r["dates"][-3:] == ["2026-12-22", "2026-12-23", "2026-12-24"] and len(r["dates"]) == atlas.DAYS
     assert by_name(r["rows"])["银行"]["values"][-2:] == [None, bank["pct"]] and r["market"][-2] is None

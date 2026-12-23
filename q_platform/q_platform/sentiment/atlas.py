@@ -75,7 +75,7 @@ class Atlas:
     size: np.ndarray
     cap: np.ndarray                               # last_date 收盘的流通市值（元）
     back: Dict[int, np.ndarray]                   # 最近 j 个交易日的累计涨跌倍数（后复权收盘价之比）
-    prev_amount: Dict[str, float]                 # 最近两个交易日全市场成交额：{日期: 元}
+    prev_amount: Dict[str, float]                 # 这些交易日的全市场成交额：{日期: 元}
     dates: List[str]                              # 行业轮动的日期
     history: np.ndarray                           # 日期 × 一级行业：流通市值加权日收益
     market: np.ndarray                            # 同期全市场
@@ -115,7 +115,7 @@ class Atlas:
         with np.errstate(invalid="ignore", divide="ignore"):
             back = {j: price[-1] / price[-1 - j] for j in sorted({h - d for h in HORIZONS for d in (0, 1)}) if j < n}
         amount = np.where(main, v["amount"].astype("float64"), np.nan)
-        prev_amount = {panel.dates[i]: float(np.nansum(amount[i])) for i in (-2, -1)}
+        prev_amount = {d: float(np.nansum(amount[i])) for i, d in enumerate(panel.dates)}
 
         ret = v["ret"].astype("float64")
         weight = np.vstack([np.full((1, len(symbols)), np.nan), caps[:-1]])            # 用前一天的流通市值加权
@@ -179,7 +179,8 @@ class Atlas:
         market = {"count": int(len(every)), "up": int((pct[every] > 0).sum()), "down": int((pct[every] < 0).sum()), "flat": int((pct[every] == 0).sum()),
                   "pct": _number(_weighted(pct, base, weighted), 5), "median": _number(np.median(pct[every]) if len(every) else np.nan, 5),
                   "amount": _number(total, 0), "cap": _number(np.nansum(cap[every]), 0), "limit_up": int(up.sum()), "limit_down": int(down.sum()),
-                  "prev_amount": None if gap else _number(self._amount_before(day), 0), "prev_day": None if gap else self._day_before(day)}
+                  "prev_amount": None if gap else _number(self._amount_before(day), 0), "prev_day": None if gap else self._day_before(day),
+                  "avg_amount": None if gap else _number(self._average_before(day), 0)}
         parents = np.zeros(len(self.l2_names), dtype=int)
         for g in range(len(self.l2_names)):
             members = self.level1[self.level2 == g]
@@ -215,6 +216,12 @@ class Atlas:
     def _day_before(self, day: str) -> Optional[str]:
         earlier = [d for d in self.prev_amount if d < day]
         return max(earlier) if earlier else None
+
+    def _average_before(self, day: str) -> float:
+        """day 之前最近 DAYS 个交易日的日均成交额；不足一半就不算。"""
+
+        earlier = [v for d, v in sorted(self.prev_amount.items()) if d < day and v > 0][-DAYS:]
+        return sum(earlier) / len(earlier) if len(earlier) >= DAYS // 2 else float("nan")
 
     def _amount_before(self, day: str) -> float:
         before = self._day_before(day)
