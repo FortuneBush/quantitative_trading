@@ -376,3 +376,97 @@ def test_exclusion_study_rules():
     assert not exclusion.judge(dict(better, info_ratio=0.29))["passed"] and not exclusion.judge(dict(better, better_years=4))["passed"]
     assert not exclusion.judge(dict(better, info_ratio=float("nan")))["passed"]
     assert _jsonable({"a": [{"b": float("nan")}, (1.0, np.float64(2.0))]}) == {"a": [{"b": None}, [1.0, 2.0]]}
+
+
+def test_exposure_rules_use_only_data_up_to_the_signal_day():
+    from q_platform.factors import timing
+    from q_platform.strategy import risk
+    from q_platform.strategy.library import DrawdownStop, TimingRule, VolTarget
+
+    rng = np.random.default_rng(11)
+    daily = rng.normal(0.0003, 0.01, 700)
+    daily[500:540] = rng.normal(-0.01, 0.05, 40)                     # 一段又跌又乱的行情
+    index = pd.Series(np.cumprod(1 + daily))
+    rows = [59, 300, 520, 539, 620, 699]
+
+    trend = risk.trend_exposure(index, rows, TimingRule(above=1.0, below=0.5))
+    ma = index.rolling(60).mean()
+    assert trend[59] == (1.0 if index[59] > ma[59] else 0.5) and trend[539] == 0.5
+    assert risk.trend_exposure(index, [30], TimingRule(above=0.3, below=0.5)) == {30: 1.0}       # 均线还算不出来：满仓
+    m = market(rng.normal(0, 0.02, (130, 20)))                                                   # 和原来 timing.signals 的 trend 是同一个口径
+    old = timing.signals(m)["trend"].to_numpy()
+    new = risk.trend_exposure(timing.market_index(m), range(130), TimingRule(above=0.5, below=1.0))
+    assert all(new[r] == (0.5 if old[r] == 1 else 1.0) for r in range(130))
+
+    vol = risk.vol_exposure(index, rows, VolTarget(history=400))
+    assert vol[59] == 1.0 and vol[300] == 1.0                        # 历史不足 250 天不降；平常波动不降
+    assert vol[539] == 0.2 and vol[520] < 1.0                        # 波动是平常的五倍：降到最低一档
+    assert all(abs(v / 0.2 - round(v / 0.2)) < 1e-9 and 0.2 <= v <= 1.0 for v in vol.values())
+
+    nav = pd.Series(np.r_[np.linspace(1.0, 1.3, 100), np.linspace(1.3, 1.0, 50), np.full(300, 1.0)], index=["d{:03d}".format(i) for i in range(450)])
+    dates = ["x0", "x1"] + list(nav.index)                           # 行情比净值早两天开始
+    stop = risk.stop_exposure(nav, dates, [1, 101, 131, 151, 399, 401], DrawdownStop())
+    assert stop[1] == 1.0 and stop[101] == 1.0 and stop[131] == 1.0  # 还没有净值；新高；回落 13%
+    assert stop[151] == 0.5 and stop[399] == 1.0                     # 回落 23%；一年后高点出窗，自动恢复
+
+    later = index.copy()
+    later[621:] *= 0.5                                               # 调仓日之后的数据变了，之前的仓位不能变
+    for fn, rule in ((risk.trend_exposure, TimingRule(1.0, 0.5)), (risk.vol_exposure, VolTarget(history=400))):
+        a, b = fn(index, rows, rule), fn(later, rows, rule)
+        assert all(a[r] == b[r] for r in rows if r <= 620)
+
+
+def test_lower_exposure_by_count_holds_fewer_names_at_the_same_size():
+    m = market(np.zeros((30, 12)))
+    score = np.tile(np.arange(12, 0, -1, dtype=float), (30, 1))
+    rows, exposure = [5, 10, 15, 20], {5: 1.0, 10: 0.5, 15: 0.0, 20: 1.0}
+    res = run_backtest(m, score, all_pool(m), rows, exact(top_n=4, until_next_signal=True, exposure_by_count=True), exposure=exposure)
+    d = res.daily
+    assert d.loc[m.dates[7], "positions"] == 4 and d.loc[m.dates[12], "positions"] == 2 and d.loc[m.dates[17], "positions"] == 0
+    assert d.loc[m.dates[22], "positions"] == 4
+    assert d.loc[m.dates[12], "exposure"] == pytest.approx(0.5, abs=0.01)
+    sold = res.trades[(res.trades.date == m.dates[11]) & (res.trades.side == "sell")]
+    assert sorted(sold.symbol) == [m.symbols[2], m.symbols[3]] and len(res.trades[res.trades.date == m.dates[11]]) == 2   # 卖掉排名靠后的两只，留下的不动
+    plain = run_backtest(m, score, all_pool(m), rows, exact(top_n=4, until_next_signal=True), exposure=exposure)
+    assert plain.daily.loc[m.dates[12], "positions"] == 4                                                          # 不开这个开关：还是 4 只，每只减半
+    assert plain.daily.loc[m.dates[12], "exposure"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_drawdown_study_rules():
+    from q_platform.strategy import drawdown
+    from q_platform.strategy.library import EXTRA_TRIALS, DrawdownStop, TimingRule, VolTarget
+
+    base = drawdown.variant(None)
+    assert base is STRATEGIES[drawdown.BASE] and base.timing is None and not base.scale_by_count
+    kinds = {"vol": VolTarget, "trend": TimingRule, "stop": DrawdownStop}
+    for key, kind in kinds.items():
+        main, ref = drawdown.variant(key), drawdown.variant(key, reference=True)
+        assert isinstance(main.timing, kind) and isinstance(ref.timing, kind) and main.timing != ref.timing and main.name != ref.name
+        assert main.scale_by_count and (main.factors, main.top_n, main.hold_ratio, main.pool, main.exclude) == (base.factors, 25, 0.5, base.pool, None)
+        assert "少持几只" in main.describe() and main.name not in STRATEGIES and not any("guard" in t or "回撤" in t for t in EXTRA_TRIALS)
+    assert drawdown.variant("trend").timing.below == 0.5 and drawdown.variant("trend").timing.above == 1.0
+    assert STRATEGIES["reversal_timing_w"].timing.window == 60 and "60 日均线" in STRATEGIES["reversal_timing_w"].describe()
+
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2015-01-01", "2022-12-30")]
+    rng = np.random.default_rng(7)
+    full = pd.Series(rng.normal(0.0006, 0.007, len(days)), index=days)
+    full.iloc[100:160] = -0.012                                      # 一段连续下跌：满仓回撤约一半
+    depth = drawdown.max_drawdown(full)
+    assert depth < -0.45 and drawdown.matched_share(full, depth) == 1.0 and drawdown.matched_share(full, depth * 2) == 1.0
+    share = drawdown.matched_share(full, depth / 2)
+    assert 0.3 < share < 0.6 and drawdown.max_drawdown(full * share) == pytest.approx(depth / 2, abs=1e-6)
+
+    cash = drawdown.compare(full * 0.6, full)                        # 只是固定少买：回撤浅了，但不比固定仓位强
+    assert cash["static_share"] == pytest.approx(0.6, abs=1e-6) and abs(cash["diff_annual"]) < 1e-6
+    assert cash["cut"] > 0.25 and len(drawdown.judge(cash)) == 1 and "固定仓位" in drawdown.judge(cash)[0]
+    dodge = full.copy()
+    dodge.iloc[100:160] *= 0.2                                       # 下跌那段只持两成
+    good = drawdown.compare(dodge, full)
+    assert good["cut"] > 0.25 and good["diff_annual"] > 0 and drawdown.judge(good) == []
+    shallow = drawdown.compare(full * 0.9, full)
+    assert len(drawdown.judge(shallow)) == 2 and drawdown.judge(dict(good, info_ratio=float("nan"))) != []
+    assert set(drawdown.yearly_drawdown(full)) == {str(y) for y in range(2015, 2023)} and drawdown.yearly_drawdown(full)["2015"] < -0.4
+
+    row = lambda key, ok, ir, decides=True: {"key": key, "decides": decides, "passed": ok, "compare": {"info_ratio": ir}}   # noqa: E731
+    assert drawdown.decide([row("vol", False, 0.9), row("trend", True, 0.9, decides=False)])["winner"] is None
+    assert drawdown.decide([row("vol", True, 0.4), row("trend", True, 0.6), row("stop", False, 0.9)])["winner"] == "trend"

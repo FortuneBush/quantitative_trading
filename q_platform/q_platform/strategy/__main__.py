@@ -5,6 +5,7 @@
     python -m q_platform.strategy run --all --capital 300000 --out data/strategy
     python -m q_platform.strategy picks --strategy reversal_w            # 最新交易日收盘后的选股清单
     python -m q_platform.strategy exclude                                # 基本面排除条件：只在研发段比较加与不加
+    python -m q_platform.strategy drawdown                               # 回撤控制：只在研发段比较三种仓位规则
 """
 
 from __future__ import annotations
@@ -50,6 +51,8 @@ def main(argv=None) -> int:
     picks.add_argument("--held", default="", help="手里已有的股票代码，逗号分隔；会标出继续持有的和该卖的")
     screen = sub.add_parser("exclude", help="基本面排除条件加到反转策略上有没有用（只用研发段，规则见 strategy/exclusion.py）")
     screen.add_argument("--out", default="data/strategy")
+    guard = sub.add_parser("drawdown", help="仓位规则能不能降回撤（只用研发段，规则见 strategy/drawdown.py）")
+    guard.add_argument("--out", default="data/strategy")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -59,14 +62,15 @@ def main(argv=None) -> int:
             print("    " + spec.describe())
         return 0
 
-    if args.command == "exclude":
-        from q_platform.strategy import exclusion
+    if args.command in ("exclude", "drawdown"):
+        from q_platform.strategy import drawdown, exclusion
 
-        result = exclusion.study(args.clean)
+        module, stem = (exclusion, "exclusion") if args.command == "exclude" else (drawdown, "drawdown")
+        result = module.study(args.clean)
         Path(args.out).mkdir(parents=True, exist_ok=True)
-        (Path(args.out) / "exclusion.json").write_text(json.dumps(_jsonable(result), ensure_ascii=False, indent=2), encoding="utf-8")
-        text = exclusion.report(result)
-        (Path(args.out) / "exclusion.md").write_text(text, encoding="utf-8")
+        (Path(args.out) / (stem + ".json")).write_text(json.dumps(_jsonable(result), ensure_ascii=False, indent=2), encoding="utf-8")
+        text = module.report(result)
+        (Path(args.out) / (stem + ".md")).write_text(text, encoding="utf-8")
         print(text)
         return 0
 

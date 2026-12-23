@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from q_platform.clean import rules
 from q_platform.universe.pool import PoolSpec
@@ -26,13 +26,50 @@ DEFAULT_POOL = PoolSpec(min_days_listed=120, boards=NO_BJ, min_price=2.0)
 
 @dataclass(frozen=True)
 class TimingRule:
-    """择时仓位：等权全 A 指数在 60 日均线之上时用 above，之下时用 below（都在 0~1 之间）。"""
+    """择时仓位：等权全 A 指数在 window 日均线之上时用 above，之下时用 below（都在 0~1 之间）。"""
 
     above: float = 1.0
     below: float = 1.0
+    window: int = 60
+
+    @property
+    def warmup(self) -> int:
+        return self.window + 5
 
     def describe(self) -> str:
-        return "等权全 A 在 60 日均线上方仓位 {:.0%}、下方 {:.0%}".format(self.above, self.below)
+        return "等权全 A 在 {} 日均线上方仓位 {:.0%}、下方 {:.0%}".format(self.window, self.above, self.below)
+
+
+@dataclass(frozen=True)
+class VolTarget:
+    """波动率目标：等权全 A 近 window 日的波动高于它过去 history 日的中位数时，仓位 = 中位数 ÷ 当前波动。
+
+    按 step 一档四舍五入，最低一档；波动低于平常水平时也不加杠杆。
+    """
+
+    window: int = 20
+    history: int = 750
+    step: float = 0.2
+
+    @property
+    def warmup(self) -> int:
+        return self.window + self.history + 5
+
+    def describe(self) -> str:
+        return "等权全 A 近 {} 日波动高于过去 {} 日的中位数时，仓位 = 中位数 ÷ 当前波动（{:.0%} 一档）".format(self.window, self.history, self.step)
+
+
+@dataclass(frozen=True)
+class DrawdownStop:
+    """回撤止损：满仓版净值比过去 window 日的最高点低 trigger 以上时，仓位降到 reduced；回到线内就恢复。"""
+
+    trigger: float = 0.15
+    window: int = 250
+    reduced: float = 0.5
+    warmup = 0
+
+    def describe(self) -> str:
+        return "满仓版净值比过去 {} 日的最高点低 {:.0%} 以上时仓位 {:.0%}".format(self.window, self.trigger, self.reduced)
 
 
 @dataclass(frozen=True)
@@ -69,7 +106,8 @@ class StrategySpec:
     hold_days: int = 5
     top_n: int = 30
     hold_ratio: Optional[float] = None    # 持仓缓冲：排名仍在股池前这个比例内就不换（只用于单笔在途的策略）
-    timing: Optional[TimingRule] = None
+    timing: Optional[Union[TimingRule, VolTarget, DrawdownStop]] = None
+    scale_by_count: bool = False          # 降仓位时按比例少持几只（每只金额不变），而不是每只少买一点；小资金凑不成半手时用
     buy_gap_limit: Optional[float] = None
     exclude: Optional[Exclusion] = None   # 排除条件：先把基本面最差的一批挡在外面，再按分数选
     tags: Tuple[str, ...] = field(default_factory=tuple)
@@ -103,7 +141,7 @@ class StrategySpec:
         if self.hold_ratio is not None:
             parts.append("持仓缓冲：手里的股票排名仍在股池前 {:.0%} 就继续持有".format(self.hold_ratio))
         if self.timing:
-            parts.append("择时：" + self.timing.describe())
+            parts.append("择时：" + self.timing.describe() + ("，降仓位时按比例少持几只" if self.scale_by_count else ""))
         if self.buy_gap_limit is not None:
             parts.append("开盘涨幅 ≥ {:.0%} 不买".format(self.buy_gap_limit))
         if self.exclude is not None:

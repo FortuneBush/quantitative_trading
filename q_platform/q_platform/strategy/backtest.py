@@ -9,6 +9,8 @@
 
 * 资金：同时最多有 ``tranches`` 笔在途，每笔用开盘时净值的 1/tranches（乘以择时仓位），不超过可用现金；
   例如每天出信号、持有 2 天 = 每笔半仓，即"半仓滚动"。没用掉的钱是现金，收益为 0。
+  设了 ``exposure_by_count`` 时，降仓位是少选几只（top_n × 仓位，四舍五入）、每只金额不变：
+  小资金每只只有一两手，没法每只减半。
 * 续持：到期的股票如果又被新信号选中，直接转入新的一笔，不卖出再买回（省掉无谓的换手和成本）；
   它的市值偏离这一笔的等权目标超过 ``rebalance_band`` 时减仓或加仓回到目标，否则不动。
   不调权重的话，涨多了的股票会越拿越重，组合悄悄变成"重仓少数几只"。
@@ -48,6 +50,7 @@ class BacktestConfig:
     hold_ratio: Optional[float] = None   # 持仓缓冲：手里的股票只要排名还在股池前这个比例内就继续拿，掉出去才换
     delist_recovery: float = 1.0         # 退市了结时按最后收盘价的几成收回；压力测试时调低
     rebalance_band: float = 0.25         # 续持股票市值偏离目标超过 ±25% 才调整，避免为小偏差交易
+    exposure_by_count: bool = False      # 仓位系数小于 1 时按比例少选几只（每只金额不变）；否则每只按比例少买
 
 
 @dataclass
@@ -140,8 +143,14 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
         is_signal = s >= 0 and s in signal_set
         picks = buy_cols = np.array([], dtype=int)
         blocked = 0
+        share = 1.0
         if is_signal:
-            picks = _pick(score[s], pool[s], config.top_n, config.max_pick_ratio, held, config.hold_ratio)
+            share = 1.0 if exposure is None else float(exposure.get(s, 1.0))
+            count = config.top_n
+            if config.exposure_by_count and share < 1.0:
+                count = int(config.top_n * max(0.0, share) + 0.5)
+            if count > 0:
+                picks = _pick(score[s], pool[s], count, config.max_pick_ratio, held, config.hold_ratio)
             ok = m.present[d, picks] & np.isfinite(raw_open[d, picks]) & (raw_open[d, picks] > 0)
             ok &= ~(np.isfinite(up_limit[d, picks]) & (raw_open[d, picks] >= up_limit[d, picks] - LIMIT_TOL))
             if config.buy_gap_limit is not None:
@@ -199,7 +208,6 @@ def run_backtest(m: MarketData, score: np.ndarray, pool: np.ndarray, signal_rows
             if len(carried_cols):
                 holdings_open += float((carried_units * _mark(open_adj[d], price[d], m.present[d], carried_cols)).sum())
             nav_open = cash + holdings_open
-            share = 1.0 if exposure is None else float(exposure.get(s, 1.0))
             target = nav_open * share / max(1, config.tranches)
             units_of = {int(c): float(u) for c, u in zip(carried_cols, carried_units)}
             members = len(set(int(c) for c in buy_cols) | set(carried))

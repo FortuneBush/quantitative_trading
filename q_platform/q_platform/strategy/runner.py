@@ -13,11 +13,11 @@ import pandas as pd
 
 from q_platform.factors.library import FACTORS, MarketData, fields_for
 from q_platform.factors.selection import CANDIDATES
-from q_platform.factors.timing import signals as timing_signals
-from q_platform.strategy import metrics
+from q_platform.factors.timing import market_index
+from q_platform.strategy import metrics, risk
 from q_platform.strategy.backtest import BacktestConfig, BacktestResult, _pick, run_backtest
 from q_platform.strategy.cost import CostModel
-from q_platform.strategy.library import EXTRA_TRIALS, STEP, STRATEGIES, StrategySpec
+from q_platform.strategy.library import EXTRA_TRIALS, STEP, STRATEGIES, DrawdownStop, StrategySpec, TimingRule, VolTarget
 from q_platform.strategy.signals import Composite, composite, excluded
 from q_platform.universe.pool import PoolData, build_pool, rebalance_dates
 
@@ -67,6 +67,7 @@ class Outcome:
     reasons: List[str] = field(default_factory=list)
     gate: Dict[str, Any] = field(default_factory=dict)
     screen: Dict[str, float] = field(default_factory=dict)   # 排除条件的统计（没有排除条件时为空）
+    targets: Optional[pd.Series] = None                      # 调仓日 -> 仓位规则给出的仓位系数（没有规则时为 None）
 
 
 def apply_exclusion(m: MarketData, spec: StrategySpec, pool: np.ndarray, rows: Sequence[int], score: np.ndarray) -> Dict[str, float]:
@@ -126,7 +127,7 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     if len(trading) < 60:
         raise ValueError("{} ~ {} 交易日太少".format(start, end))
     signal_dates = [d for d in rebalance_dates(calendar, trading[0], end, spec.freq) if d < trading[-1]]
-    lookback = max(FACTORS[n].lookback for n in spec.factor_names) + TIMING_WARMUP
+    lookback = max(FACTORS[n].lookback for n in spec.factor_names) + max(TIMING_WARMUP, getattr(spec.timing, "warmup", 0))
     first = calendar[max(0, position[trading[0]] - lookback)]
     log("{}：加载 {} ~ {} 行情…".format(spec.name, first, end))
     m = MarketData(data.panel(first, end, fields_for(spec.factor_names, "down_limit")))
@@ -145,16 +146,19 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
     comp: Composite = composite(m, spec.factors, pool, rows, weighting=spec.weighting, horizon=spec.hold_days,
                                 neutralize_size=spec.neutralize_size)
     screen = apply_exclusion(m, spec, pool, rows, comp.score)
-    exposure = None
-    if spec.timing is not None:
-        trend = timing_signals(m)["trend"].to_numpy()
-        exposure = {r: (spec.timing.above if trend[r] == 1 else spec.timing.below if trend[r] == 0 else 1.0)
-                    for r in rows}
-
     config = BacktestConfig(hold_days=spec.hold_days, tranches=spec.tranches, top_n=spec.top_n, capital=capital,
                             cost=cost, buy_gap_limit=spec.buy_gap_limit, until_next_signal=spec.freq != "D",
-                            hold_ratio=spec.hold_ratio, delist_recovery=delist_recovery)
+                            hold_ratio=spec.hold_ratio, delist_recovery=delist_recovery, exposure_by_count=spec.scale_by_count)
     log("{}：逐日回测…".format(spec.name))
+    exposure = None
+    if isinstance(spec.timing, DrawdownStop):
+        # 止损看的是满仓版自己的净值：先不带仓位规则跑一遍，调仓日只用到当天为止的净值
+        shadow = run_backtest(m, comp.score, pool, rows, config, start_row=row[trading[0]]).daily["nav"]
+        exposure = risk.stop_exposure(shadow, m.dates, rows, spec.timing)
+    elif isinstance(spec.timing, VolTarget):
+        exposure = risk.vol_exposure(market_index(m), rows, spec.timing)
+    elif isinstance(spec.timing, TimingRule):
+        exposure = risk.trend_exposure(market_index(m), rows, spec.timing)
     result = run_backtest(m, comp.score, pool, rows, config, exposure=exposure, start_row=row[trading[0]])
     nav = result.daily["nav"]
     returns = nav.pct_change()
@@ -181,7 +185,7 @@ def run_strategy(data: PoolData, spec: StrategySpec, *, start: str, end: str, ca
 
     outcome = Outcome(spec, trading[0], trading[-1], dev_end, config, result, returns, benchmarks, comp.weights,
                       pool_result.notes + comp.notes + _screen_note(spec, screen), float(pool_result.diagnostics["final"].mean()),
-                      screen=screen)
+                      screen=screen, targets=None if exposure is None else pd.Series({m.dates[r]: exposure[r] for r in rows}))
     _summarize(outcome, rules)
     return outcome
 
