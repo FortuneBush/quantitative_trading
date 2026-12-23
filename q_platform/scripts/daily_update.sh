@@ -1,9 +1,10 @@
 #!/bin/bash
-# 收盘后数据更新（需要时在 8x-5090 服务器上手动运行，不做定时）：沪深行情 / 指数 / ST → 清洗 → 模拟盘记账 → 北交所和 ETF → 再清洗 → 报告；周五（或 WEEKLY=1）再加估值、财报、股池复核和因子评估。
+# 收盘后数据更新（在 8x-5090 服务器上，由 q_platform.auto 在数据发布后自动运行，也可以手动运行）：沪深行情 / 指数 / ST → 清洗 → 模拟盘记账 → 北交所和 ETF → 再清洗 → 报告；
+# 上次周度步骤做完之后满 5 个交易日（或 WEEKLY=1）再加估值、财报、分红、股池复核和因子评估。
 #
 #   scripts/daily_update.sh                # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
 #   scripts/daily_update.sh 2026-12-15     # 指定目标日
-#   WEEKLY=1 scripts/daily_update.sh       # 强制跑周度步骤
+#   WEEKLY=1 scripts/daily_update.sh       # 强制跑周度步骤；WEEKLY=0 这次不跑
 #
 # 每一步失败只记录，不中断后面的步骤；同一目标日已经完整跑完会直接退出（FORCE=1 重跑）。
 # 日志：data/logs/daily-<目标日>.log；结果摘要：data/logs/status-<目标日>.json
@@ -51,8 +52,8 @@ if [[ -f "$STATUS" && "${FORCE:-0}" != "1" ]] && grep -q '"complete": true' "$ST
     echo "$TARGET 已经更新过（$STATUS），FORCE=1 可重跑"
     exit 0
 fi
-WEEKDAY=$(date -d "$TARGET" +%u)
-WEEKLY="${WEEKLY:-$([[ "$WEEKDAY" == 5 ]] && echo 1 || echo 0)}"
+# 周度步骤不看星期几（更新不一定赶在周五）：上次做完之后满 5 个交易日、或从没做过就跑，见 q_platform/data/weekly.py
+WEEKLY="${WEEKLY:-$($PY -m q_platform.data.weekly due --db "$DB" "$TARGET" 2>>"$LOG" || echo 0)}"
 
 now() { date -u -d '+8 hour' '+%F %T'; }   # 上海时间（服务器没有时区数据，不能用 TZ=Asia/Shanghai）
 
@@ -92,7 +93,7 @@ step themes $PY -m q_platform.sentiment themes
 step news $PY -m q_platform.sentiment news
 step sentiment $PY -m q_platform.sentiment report
 
-# 5. 其余：ETF、北交所、新股、第 1 步跳过的股票（新浪，50 次/分钟限速）；周五加估值和财报。之后再增量清洗一次
+# 5. 其余：ETF、北交所、新股、第 1 步跳过的股票（新浪，50 次/分钟限速）；周度加估值和财报。之后再增量清洗一次
 # 证券名单只在全部校验通过后才替换 CSV；北交所网站经常要重试很久，所以放在核心数据之后
 step universe $PY scripts/refresh_stock_universe.py --output data/stocks_current.csv
 EXTRA=(--no-valuation); [[ "$WEEKLY" == 1 ]] && EXTRA=(--financial-refresh)
@@ -109,9 +110,13 @@ step report bash -c "$PY -m q_platform.clean report > data/logs/clean_report-$TA
 
 # 6. 周度：股池复核、因子评估
 if [[ "$WEEKLY" == 1 ]]; then
-    step pool bash -c "$PY check_pool.py > data/logs/pool_check-$TARGET.txt"
+    step pool bash -c "$PY scripts/check_pool.py > data/logs/pool_check-$TARGET.txt"
     step factors $PY -m q_platform.factors eval --start 2015-01-01 --freq W \
         --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md --checkpoint ""
+    # 估值 / 财报刷新（market 这一步）没有失败才记下"做过了"；失败的话下次更新再跑一遍周度步骤
+    if [[ "${RESULT[market]%% *}" =~ ^[02]$ ]]; then
+        $PY -m q_platform.data.weekly done "$TARGET" 2>&1 | tee -a "$LOG"
+    fi
 fi
 
 # 结果摘要
