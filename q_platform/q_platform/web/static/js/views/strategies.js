@@ -38,7 +38,24 @@ async function view(s) {
       row('对沪深300超额', x => move(x['vs 沪深300']?.excess_annual, 1)), row('年换手', x => num(x.turnover, 1) + ' 倍'), row('年成本', x => pct(x.cost_drag, 1, false)), row('平均仓位', x => pct(x.avg_exposure, 0, false)))),
       s.reasons.length ? h('p', { class: 'notice' }, '未过门槛：' + s.reasons.join('；')) : null,
       s.gate ? h('p', { class: 'sub' }, `t 值要达到 ${num(s.gate.critical_t, 2)} 才算显著，已按试过 ${s.gate.trials} 个方案修正。成本：${s.cost}`) : null),
-    sheet('c8', '逐年收益', null, yearly(s)), sheet('c4', '规则与提示', null, h('ul', { class: 'rules' }, s.rules.split('；').map(r => h('li', {}, r))), s.notes.length ? h('details', { style: { marginTop: '12px' } }, h('summary', {}, '回测提示'), h('ul', { class: 'rules' }, s.notes.map(n => h('li', {}, n)))) : null));
+    sheet('c8', '逐年收益', null, yearly(s)), sheet('c4', '规则与提示', null, h('ul', { class: 'rules' }, s.rules.split('；').map(r => h('li', {}, r))), s.notes.length ? h('details', { style: { marginTop: '12px' } }, h('summary', {}, '回测提示'), h('ul', { class: 'rules' }, s.notes.map(n => h('li', {}, n)))) : null),
+    s.risk ? guard(s.risk) : null);
+}
+// 回撤控制：三种仓位规则只在研发段和满仓比。要比"回撤相同的固定仓位"收益更高才算有用
+function guard(g) {
+  const name = (label, tag) => h('span', { style: { whiteSpace: 'nowrap' } }, h('b', {}, label), tag ? h('span', { class: 'code' }, tag) : null);
+  const rows = [{ label: '满仓', ...g.base.stats }, ...g.variants.map(v => ({ label: v.label, tag: v.decides ? '' : '参考', ...v.stats, ...v.compare, verdict: v.decides ? (v.passed ? '达标' : '不达标') : '—', rule: v.rule })),
+    ...(g.static || []).map(x => ({ label: `固定 ${pct(x.share, 0, false)} 仓位`, tag: '参考线', annual_return: x.annual_return, max_drawdown: x.max_drawdown, avg_exposure: x.share * g.base.stats.avg_exposure }))];
+  const dash = (v, f) => v == null ? '—' : f(v);
+  return sheet('', '回撤控制', `按规则决定每周持多少只，其余不变；只用 ${g.period[0].slice(0, 4)} 至 ${g.period[1].slice(0, 4)} 年，本金 ${num(g.capital)}`,
+    h('p', { class: 'lead' }, `${g.decision}。达标要两条：最大回撤至少比满仓浅 ${pct(g.rules.min_drawdown_cut, 0, false)}；并且比回撤相同的固定仓位收益更高（信息比率不低于 ${num(g.rules.min_info_ratio, 1)}）。`),
+    table([{ key: 'label', label: '方案', cell: x => h('span', { title: x.rule || '' }, name(x.label, x.tag)) }, { key: 'ret', label: '年化', right: true, cell: x => move(x.annual_return, 1) },
+      { key: 'dd', label: '最大回撤', right: true, cell: x => pct(x.max_drawdown, 1) }, { key: 'pos', label: '平均仓位', right: true, cell: x => pct(x.avg_exposure, 0, false) },
+      { key: 'share', label: '回撤相同的固定仓位', right: true, cell: x => dash(x.static_share, v => pct(v, 0, false)) }, { key: 'static', label: '它的年化', right: true, cell: x => dash(x.static_annual, v => move(v, 1)) },
+      { key: 'diff', label: '相比每年', right: true, cell: x => dash(x.diff_annual, v => move(v, 1)) }, { key: 'ir', label: '信息比率', right: true, cell: x => dash(x.info_ratio, v => num(v, 2)) },
+      { key: 'verdict', label: '结论', cell: x => x.verdict || '—' }], rows),
+    h('ul', { class: 'rules', style: { marginTop: '14px' } }, g.variants.filter(v => v.decides).map(v => h('li', {}, `${v.label}：${v.rule}。${v.reasons.join('；') || '两条都满足'}`)),
+      g.base.deepest ? h('li', {}, `满仓版最深的一次回撤从 ${g.base.deepest.peak} 到 ${g.base.deepest.trough}。固定仓位参考线是满仓版日收益乘以比例算出来的，没有另跑回测。`) : null));
 }
 const drawdown = s => chart(140, () => ({ ...base({ grid: TIME_GRID(8, 8) }), tooltip: { ...base().tooltip, valueFormatter: v => pct(v, 1) }, xAxis: { ...years(s.dates), axisLabel: { show: false } }, yAxis: axisY({ axis: { max: 0, splitNumber: 2 }, label: { formatter: v => pct(v, 0) } }),
   series: [{ name: '回撤', type: 'line', data: s.drawdown, showSymbol: false, color: css('cold'), lineStyle: { width: 1.2 }, areaStyle: { color: css('cold'), opacity: .25 } }] }));

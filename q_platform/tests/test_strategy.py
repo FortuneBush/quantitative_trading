@@ -466,6 +466,9 @@ def test_drawdown_study_rules():
     shallow = drawdown.compare(full * 0.9, full)
     assert len(drawdown.judge(shallow)) == 2 and drawdown.judge(dict(good, info_ratio=float("nan"))) != []
     assert set(drawdown.yearly_drawdown(full)) == {str(y) for y in range(2015, 2023)} and drawdown.yearly_drawdown(full)["2015"] < -0.4
+    line = drawdown.static_line(full)
+    assert [x["share"] for x in line] == [0.75, 0.5] and depth < line[0]["max_drawdown"] < line[1]["max_drawdown"] < 0
+    assert drawdown.deepest(full)["peak"] <= days[100] and drawdown.deepest(full)["trough"] >= days[159]
 
     row = lambda key, ok, ir, decides=True: {"key": key, "decides": decides, "passed": ok, "compare": {"info_ratio": ir}}   # noqa: E731
     assert drawdown.decide([row("vol", False, 0.9), row("trend", True, 0.9, decides=False)])["winner"] is None

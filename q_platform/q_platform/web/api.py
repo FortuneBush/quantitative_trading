@@ -144,7 +144,8 @@ class Api:
             return {"dates": [r["date"] for r in rows], "series": series, "drawdown": drawdown, "exposure": [round(float(r["exposure"] or 0), 3) for r in rows],
                     "yearly": yearly, "notes": notes}
 
-        return dict(found, **self._cached("nav:" + name, path.stat().st_mtime_ns, 1e9, build))
+        risk = self._json("strategy", "drawdown.json")            # 回撤控制的研发段对比，只挂在它的底子策略上
+        return dict(found, risk=risk if risk and risk["base"]["name"] == name else None, **self._cached("nav:" + name, path.stat().st_mtime_ns, 1e9, build))
 
     def factors(self) -> Optional[Dict[str, Any]]:
         found = self._json("factors", "latest.json")

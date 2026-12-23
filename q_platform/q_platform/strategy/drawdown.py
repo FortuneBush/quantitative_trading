@@ -46,6 +46,7 @@ START, DEV_END = "2015-01-01", "2022-12-31"
 CAPITAL = 100_000.0
 MIN_DRAWDOWN_CUT = 0.25
 MIN_INFO_RATIO = 0.3
+STATIC_SHARES = (0.75, 0.5)          # 报告里列出的"固定少买"参考线，只是满仓版日收益乘以比例，不是另跑的回测
 
 
 def variant(key: Optional[str], reference: bool = False) -> StrategySpec:
@@ -64,6 +65,20 @@ def variant(key: Optional[str], reference: bool = False) -> StrategySpec:
 def max_drawdown(returns: pd.Series) -> float:
     nav = (1.0 + returns.fillna(0.0)).cumprod()
     return float((nav / nav.cummax() - 1.0).min())
+
+
+def deepest(returns: pd.Series) -> Dict[str, str]:
+    """最大回撤从哪天见顶、哪天见底。"""
+
+    found = metrics.max_drawdown_period(returns)
+    return {"peak": found.get("peak", ""), "trough": found.get("trough", "")}
+
+
+def static_line(base: pd.Series) -> List[Dict[str, float]]:
+    """满仓版每天固定只持一部分时的年化和最大回撤（不计再平衡成本，现金收益记 0）。"""
+
+    return [dict(share=share, annual_return=metrics.performance(base * share)["annual_return"], max_drawdown=max_drawdown(base * share))
+            for share in STATIC_SHARES]
 
 
 def yearly_drawdown(returns: pd.Series) -> Dict[str, float]:
@@ -151,9 +166,10 @@ def study(clean_path: str = "data/clean.db") -> Dict[str, Any]:
         reasons = judge(c)
         rows.append({"key": run["key"], "label": LABELS[run["key"]], "decides": not run["reference"], "name": run["name"], "rule": run["rule"],
                      "stats": run["stats"], "compare": c, "passed": not reasons, "reasons": reasons, "reduced_share": run["reduced_share"],
-                     "avg_target": run["avg_target"], "yearly_drawdown": yearly_drawdown(run["returns"])})
-    return dict(decide(rows), base={"name": base["name"], "stats": base["stats"], "yearly_drawdown": yearly_drawdown(base["returns"])},
-                variants=rows, period=[base["returns"].index[0], base["returns"].index[-1]], capital=CAPITAL,
+                     "avg_target": run["avg_target"], "yearly_drawdown": yearly_drawdown(run["returns"]), "deepest": deepest(run["returns"])})
+    return dict(decide(rows), base={"name": base["name"], "stats": base["stats"], "yearly_drawdown": yearly_drawdown(base["returns"]),
+                                    "deepest": deepest(base["returns"])},
+                variants=rows, static=static_line(base["returns"]), period=[base["returns"].index[0], base["returns"].index[-1]], capital=CAPITAL,
                 rules={"min_drawdown_cut": MIN_DRAWDOWN_CUT, "min_info_ratio": MIN_INFO_RATIO})
 
 
@@ -174,6 +190,11 @@ def report(s: Dict[str, Any]) -> str:
             v["label"], "" if v["decides"] else "（参考）", t["annual_return"], t["max_drawdown"], t["sharpe"], t["avg_exposure"], v["reduced_share"],
             c["static_share"], c["static_annual"], c["diff_annual"], c["info_ratio"], c["t_stat"],
             "达标" if v["passed"] else "不达标" if v["decides"] else "—"))
+    lines += ["| 固定 {:.0%} 仓位（参考线） | {:+.1%} | {:.1%} | — | {:.0%} | — | — | — | — | — | — | — |".format(
+        x["share"], x["annual_return"], x["max_drawdown"], x["share"] * b["avg_exposure"]) for x in s["static"]]
+    lines += ["", "固定仓位参考线是满仓版的日收益乘以比例算出来的，没有另跑回测，也不计再平衡成本。", "", "最大回撤发生在哪一段", "",
+              "- 满仓：{} 见顶，{} 见底".format(s["base"]["deepest"]["peak"], s["base"]["deepest"]["trough"])]
+    lines += ["- {}{}：{} 见顶，{} 见底".format(v["label"], "" if v["decides"] else "（参考）", v["deepest"]["peak"], v["deepest"]["trough"]) for v in s["variants"]]
     lines += ["", "规则和不达标的原因", ""]
     lines += ["- {}{}：{}。{}".format(v["label"], "" if v["decides"] else "（参考）", v["rule"], "；".join(v["reasons"]) or "两条都满足") for v in s["variants"]]
     years = list(s["base"]["yearly_drawdown"])
