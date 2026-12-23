@@ -465,6 +465,7 @@ def test_drawdown_study_rules():
     assert good["cut"] > 0.25 and good["diff_annual"] > 0 and drawdown.judge(good) == []
     shallow = drawdown.compare(full * 0.9, full)
     assert len(drawdown.judge(shallow)) == 2 and drawdown.judge(dict(good, info_ratio=float("nan"))) != []
+    assert "只比满仓" in drawdown.judge(shallow)[0] and "没有比满仓" in drawdown.judge(drawdown.compare(full, full))[0]
     assert set(drawdown.yearly_drawdown(full)) == {str(y) for y in range(2015, 2023)} and drawdown.yearly_drawdown(full)["2015"] < -0.4
     line = drawdown.static_line(full)
     assert [x["share"] for x in line] == [0.75, 0.5] and depth < line[0]["max_drawdown"] < line[1]["max_drawdown"] < 0

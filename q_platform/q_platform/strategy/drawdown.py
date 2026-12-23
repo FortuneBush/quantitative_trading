@@ -120,8 +120,8 @@ def judge(c: Dict[str, Any]) -> List[str]:
 
     reasons: List[str] = []
     if not c["cut"] >= MIN_DRAWDOWN_CUT:
-        reasons.append("最大回撤 {:.1%}，只比满仓的 {:.1%} 浅 {:.0%}，要求至少浅 {:.0%}".format(
-            c["max_drawdown"], c["base_drawdown"], c["cut"], MIN_DRAWDOWN_CUT))
+        how = "只比满仓的 {:.1%} 浅 {:.0%}".format(c["base_drawdown"], c["cut"]) if c["cut"] >= 0.005 else "没有比满仓的 {:.1%} 浅".format(c["base_drawdown"])
+        reasons.append("最大回撤 {:.1%}，{}，要求至少浅 {:.0%}".format(c["max_drawdown"], how, MIN_DRAWDOWN_CUT))
     if not (c["diff_annual"] > 0 and c["info_ratio"] >= MIN_INFO_RATIO):
         reasons.append("和回撤相同的固定仓位（{:.0%}）相比每年 {:+.1%}，信息比率 {:.2f}，要求为正且 ≥ {}".format(
             c["static_share"], c["diff_annual"], c["info_ratio"], MIN_INFO_RATIO))
