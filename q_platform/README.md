@@ -452,6 +452,7 @@ python -m q_platform.sentiment study       # 历史检验；--save-model 用研�
 
 - 快讯每 2 分钟（财联社、东财、同花顺、富途，多家同时报道的合并并提高重要度），持仓和自选股公告每 10 分钟，人气榜每 30 分钟；
   新闻联播和题材成分每天一次。全部入 `data/sentiment.db`，供以后检验消息面有没有预测力。
+  人气榜只请求东财的排名接口（`store.fetch_hot`），简称用自己库里的：akshare 的封装还要向 push2 取简称和价格，那个接口经代理基本不通。
 - 交易时段滚动取全市场报价（新浪，持仓优先，约 3 分钟一轮），算实时涨停、上涨占比和题材热度。**只用于展示，不写入行情库。**
 - 盘中走势（上涨占比等）最近 5 个交易日有 15 分钟以上的缺口时，自动另起进程用新浪 5 分钟线补算（`intraday.py`，存 `pulse_bars` 表，
   不改实时记录，展示时实时记录优先）。也可以手动补：`python -m q_platform.sentiment fill --days 5`，全市场约五千次请求。
@@ -498,6 +499,14 @@ tailscale funnel --https=8443 off                                       # 停止
 
 免密码时任何知道链接的人都能看到全部页面，包括模拟盘持仓；自选股只能在电脑上改。密码只以 scrypt 哈希存在用户目录的 `.quant-desk/gateway.json`；换密码会让已登录的设备全部退出。电脑关机、睡眠或网关没启动时链接打不开。
 
+网关由 Windows 计划任务 `QuantDeskGateway` 在登录时启动（免密码只读，无窗口，日志在用户目录的 `.quant-desk/gateway.log`），不用手动开：
+
+```powershell
+Get-ScheduledTask QuantDeskGateway | Get-ScheduledTaskInfo           # 上次启动时间和结果
+Stop-ScheduledTask QuantDeskGateway; Start-ScheduledTask QuantDeskGateway   # 重启网关（换了代码之后）
+Unregister-ScheduledTask QuantDeskGateway -Confirm:$false             # 不再自启
+```
+
 更新因子页：`python -m q_platform.factors eval --start 2015-01-01 --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md`。
 
 ## 数据更新（8x-5090 服务器）
@@ -534,15 +543,30 @@ python -m q_platform.auto run --once           # 只检查一次；要更新就�
 
 ```bash
 nohup scripts/daily_update.sh > data/logs/nohup.out 2>&1 &     # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
-scripts/daily_update.sh 2026-12-15                              # 指定目标日；FORCE=1 重跑；WEEKLY=1 强制跑周度步骤
+scripts/daily_update.sh 2026-12-15                              # 指定目标日；FORCE=1 重跑；WEEKLY=1 强制跑周度步骤，WEEKLY=0 这次不跑
 ```
 
 1. **核心数据**：沪深股票日线、除权、逐日 ST（`data/fast_bars.py`，baostock，每只股票一次请求）→ 指数日线 → ST 名单与指数成分快照
    → 清洗。完成后写 `data/logs/core-ready-<目标日>`，策略和模拟盘就可以用了。
 2. **模拟盘记账**。
 3. **其余**：股票名单、ETF、北交所、新股、第 1 步没通过核对的股票（`backfill`，新浪，50 次 / 分钟限速）→ 再清洗一次 → 质量报告。
-4. 周五另加估值、财报刷新、股池复核和因子评估。
+4. **周度步骤**：估值、财报刷新、分红、退市股、差错更正、股池复核（`scripts/check_pool.py`）和因子评估。不看星期几：
+   上次做完之后满 5 个交易日、或从没做过就跑（`q_platform/data/weekly.py`，记录在 `data/logs/weekly.json`）。
+   其中估值 / 财报刷新失败的话不算做过，下次更新再跑。
 
 快速通道不盲信来源：每只股票多取库里已有的两个交易日，价格和成交量与库里（新浪）一致才写；昨收价与前一天收盘对不上就是除权，
 向新浪取复权因子，且因子变化要和昨收价变化吻合。不满足的整只跳过，留给 `backfill`。
 每一步失败只记录、不中断后续步骤，日志和结果摘要在 `data/logs/`（`status-<目标日>.json`，退出码 2 表示部分失败）。
+
+### 备份（在本机运行）
+
+行情库和清洗库可以重新采集、重新计算；模拟盘账本 `paper.db`、情绪与资讯库 `sentiment.db`、自选股 `watchlist.txt` 不行，
+而它们只在服务器容器的系统盘上，容器重建就没了。在本机（Windows）的 `q_platform` 目录下把它们拉回来留一份：
+
+```powershell
+..\.venv\Scripts\python.exe -m q_platform.data.backup --ssh 8x-5090      # 副本在 data\backup\<时间>\，默认保留最近 14 份（--keep）
+```
+
+- 服务器端用 SQLite 在线备份取一致的副本，采集进程正在写也不影响；拉回来先做完整性检查，不通过不算数。
+- 账本或快讯的行数比上一份少（这些表只增不减）时报警、退出码 2，并且不清理旧副本：这多半说明服务器上的库被重置过，旧副本才是要留的。
+- 恢复：停掉 `scripts/live.sh`，把副本里的文件拷回服务器的 `data/`，再启动。
