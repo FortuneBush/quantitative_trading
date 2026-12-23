@@ -85,6 +85,11 @@ class Api:
         body = self._json("live", "live.json")
         return body["news"] if body else []
 
+    def atlas(self) -> Dict[str, Any]:
+        """大盘页：实时采集算好的分类汇总、热力图和行业轮动（data/live/atlas.json）。"""
+
+        return self._json("live", "atlas.json") or {"available": False}
+
     def mood(self) -> Optional[Dict[str, Any]]:
         return self._json("sentiment", "latest.json")
 

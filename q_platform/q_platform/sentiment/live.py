@@ -28,13 +28,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from q_platform.sentiment import daily, groups, store
+from q_platform.sentiment import atlas, daily, groups, store
 from q_platform.sentiment import mood as moods
 from q_platform.sentiment.tagging import KEY_LEVEL, Tagger, heating
 from q_platform.universe.pool import PoolData
 
 LOG = logging.getLogger(__name__)
-EVERY = {"news": 120, "quotes": 60, "notices": 600, "hot": 1800}
+EVERY = {"news": 120, "quotes": 60, "notices": 600, "hot": 1800, "clean": 300}
 LIVE_DDL = """
 CREATE TABLE IF NOT EXISTS sightings (id TEXT NOT NULL, source TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (id, source));
 CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, symbol TEXT NOT NULL, title TEXT NOT NULL, kind TEXT, published_at TEXT NOT NULL, first_seen TEXT NOT NULL);
@@ -293,10 +293,25 @@ def watch_list(paper_db: str = "data/paper.db", extra: str = "data/watchlist.txt
 
 # ---- 汇总 ------------------------------------------------------------------------
 
+def built_at(clean: str) -> Optional[str]:
+    """清洗库这一版是什么时候建好的；读不到（正在重建、文件不在）返回 None。"""
+
+    try:
+        conn = sqlite3.connect("file:{}?mode=ro".format(Path(clean).as_posix()), uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'built_at'").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
 class Board:
     """一天只需加载一次的东西：题材成分、近 60 天走势（用来合并主线）、股票简称、昨日情绪。"""
 
     def __init__(self, clean: str, conn: sqlite3.Connection, cache: Optional[str] = None) -> None:
+        self.built = built_at(clean)
         with PoolData(clean, cache_dir=cache) as data:
             calendar = data.calendar
             panel = moods.load_panel(data, calendar[calendar.index(data.last_date) - 330])
@@ -305,6 +320,11 @@ class Board:
             self.calendar, self.last_date = calendar, data.last_date
             self.names = {s: n for s, n in data.conn.execute(
                 "SELECT symbol, name FROM raw.instruments WHERE asset_type = 'stock' AND COALESCE(source, '') != 'baostock_delisted'") if s[0] in "036"}
+            try:                                                          # 大盘页一天算一次的部分；算不出来不影响别的
+                self.atlas: Optional[atlas.Atlas] = atlas.build(data, conn, panel, store.now().strftime("%Y-%m-%d"))
+            except Exception:  # noqa: BLE001
+                LOG.exception("大盘全景加载失败")
+                self.atlas = None
         self.temperature = float(mood["temperature"].iloc[-1])
         self.streak = dict(zip(panel.symbols, flags["streak"][-1]))
         _, members, names = store.members_on(conn, store.now().strftime("%Y-%m-%d"))
@@ -441,6 +461,7 @@ class Live:
         self.coverage = 0.0
         self.pulse: Optional[Dict[str, float]] = None
         self.filler: Optional[subprocess.Popen] = None
+        self.atlas_key: Optional[Tuple[str, str]] = None
         self.fill_tries: Dict[str, int] = {}
 
     def _run(self, name: str, label: str, job: Callable[[], Any]) -> None:
@@ -479,11 +500,28 @@ class Live:
         self.pulse = pulse_of(q)
         self.out.mkdir(parents=True, exist_ok=True)
         self.feed.save(self.out / "quotes.json")
+        self._atlas(q)
         if trading:
             with self.conn:
                 self.conn.execute("INSERT OR REPLACE INTO pulse VALUES (?,?,?,?,?,?,?)", (store.stamp(),) + tuple(
                     self.pulse[k] for k in ("up_ratio", "median", "limit_up", "limit_down", "broken", "amount")))
         return note
+
+    def _atlas(self, q: pd.DataFrame) -> None:
+        """大盘页的数据（data/live/atlas.json）：报价没变就不重写；算不出来不影响盘面统计。"""
+
+        board = getattr(self.board, "atlas", None)
+        key = (str(q["time"].max()), "{} {}".format(self.board.day, len(q)))
+        if board is None or key == self.atlas_key:
+            return
+        try:
+            body = json.dumps(board.snapshot(q, store.now()), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            temporary = self.out / "atlas.json.tmp"
+            temporary.write_text(body, encoding="utf-8")
+            temporary.replace(self.out / "atlas.json")
+            self.atlas_key = key
+        except Exception:  # noqa: BLE001
+            LOG.exception("大盘全景计算失败")
 
     def _notices(self) -> str:
         rows = fetch_notices(sorted(watch_list()))
@@ -575,7 +613,11 @@ class Live:
 
     def step(self, now: Optional[datetime] = None) -> None:
         now = now or store.now()
-        if self.board.day != now.date() and now.hour >= 8:
+        stale = self.board.day != now.date() and now.hour >= 8
+        if not stale and self.due("clean"):                             # 晚上数据更新完，清洗库换了一版：马上用新的，不等第二天早上
+            self.last["clean"] = time.time()
+            stale = built_at(self.clean) not in (None, getattr(self.board, "built", None))
+        if stale:
             self.board = Board(self.clean, self.conn, self.cache)
         if self.due("news"):
             self._run("news", "快讯", self._news)

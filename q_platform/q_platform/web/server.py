@@ -25,7 +25,7 @@ CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data
 
 
 def make_handler(api: Api) -> type:
-    routes = {"/api/live": api.live, "/api/news": api.news, "/api/mood": api.mood, "/api/paper": api.paper,
+    routes = {"/api/live": api.live, "/api/news": api.news, "/api/mood": api.mood, "/api/atlas": api.atlas, "/api/paper": api.paper,
               "/api/strategies": api.strategies, "/api/factors": api.factors, "/api/system": api.system, "/api/watchlist": api.watchlist, "/api/auto": api.auto}
     changes = {"/api/watchlist": lambda body: api.change_watchlist(str(body.get("action")), str(body.get("symbol"))),
                "/api/auto": lambda body: api.set_auto(body.get("enabled"), body.get("minutes"))}
