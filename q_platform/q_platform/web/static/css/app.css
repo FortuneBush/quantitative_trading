@@ -82,6 +82,10 @@ ul,ol{list-style:none;margin:0;padding:0}.alerts li{padding:15px 0 15px 24px;bor
 .groups li{display:grid;grid-template-columns:minmax(120px,1fr) auto 76px 172px;gap:18px;align-items:center;padding:13px 0;border-bottom:1px solid var(--rule-2)}.groups li:last-child{border:0}
 .groups b{display:block;font:600 18px/1.45 var(--serif)}.groups .r{text-align:right;font-weight:600}.groups .tail{font-size:14.5px;color:var(--ink-2);white-space:nowrap}
 .back{margin-right:14px}
+/* 总览：归纳的句子，左边是这句话说的方面 */
+.brief li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:22px;padding:15px 0;border-bottom:1px solid var(--rule-2)}.brief li:last-child{border:0}.brief li:first-child{padding-top:4px}
+.brief b{font:600 18px/1.65 var(--serif);color:var(--moon)}.brief p{margin:0;line-height:1.78;max-width:46em}
+.pairs{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 22px;margin:22px 0 0}.pairs dt{color:var(--ink-3);white-space:nowrap}.pairs dd{margin:0}.pairs dd span{white-space:nowrap}
 
 /* 系统页 */
 .steps li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:14px;padding:0 0 22px;position:relative}.steps li:not(:last-child):before{content:"";position:absolute;left:6px;top:20px;bottom:-6px;width:1px;background:var(--rule)}.steps b{font-weight:500}
@@ -102,6 +106,6 @@ footer{padding:28px var(--gut) 34px;color:var(--ink-3);font-size:14px;border-top
   body{font-size:15.5px}.top{flex-wrap:wrap;gap:4px 16px;padding-block:14px 8px}.top nav{order:3;flex-basis:100%;gap:20px}.wrap>*+*{margin-top:46px}.band{padding:44px 0;margin-top:46px}h2{font-size:23px}
   .scene{height:330px}.scene.full{height:100svh;min-height:640px;max-height:780px}.say{top:104px}.say p{font-size:15.5px}.full .say{top:14%}.full .say h1{font-size:40px}.full .say p{font-size:16px}.moon b{font-size:40px}.moon span{font-size:13px;color:#4a352a}.legend{left:var(--gut);text-align:left;display:none}
   .indices b{font-size:18px}.indices span,.indices em{font-size:13.5px}.scene .indices{bottom:20px;gap:8px 14px}.stats{gap:18px 28px}.stats b{font-size:27px}.rip{gap:3px;height:210px}.trail svg{height:230px}
-  th,td{padding:11px 9px}.picks td:first-child{min-width:158px}.themes li{grid-template-columns:minmax(0,1.3fr) minmax(50px,.8fr) 70px;gap:12px}.themes .lead2{display:none}.right{margin-left:0}.controls{gap:8px 26px}.groups li{grid-template-columns:minmax(0,1fr) auto 70px;gap:12px}.groups .tail,.groups .wide{display:none}.scale .note{display:none}.feedlist li{grid-template-columns:48px minmax(0,1fr)}
+  th,td{padding:11px 9px}.picks td:first-child{min-width:158px}.themes li{grid-template-columns:minmax(0,1.3fr) minmax(50px,.8fr) 70px;gap:12px}.themes .lead2{display:none}.right{margin-left:0}.controls{gap:8px 26px}.groups li{grid-template-columns:minmax(0,1fr) auto 70px;gap:12px}.brief li{grid-template-columns:minmax(0,1fr);gap:2px;padding:13px 0}.groups .tail,.groups .wide{display:none}.scale .note{display:none}.feedlist li{grid-template-columns:48px minmax(0,1fr)}
 }
 @media (prefers-reduced-motion:reduce){*,:before,:after{transition:none!important;animation:none!important}}

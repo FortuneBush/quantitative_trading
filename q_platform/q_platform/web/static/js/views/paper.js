@@ -1,5 +1,5 @@
 import { h, get, post, sheet, empty, stats, table, stock, move, pct, num, dir, md, lineColors, segmented } from '../lib.js';
-import { curves, ripple } from '../parts.js';
+import { curves, ripple, alertList } from '../parts.js';
 import { masthead } from '../scene.js';
 
 export default async function (root, ctx) {
@@ -14,6 +14,7 @@ export default async function (root, ctx) {
         sheet('c8', '净值', after ? `开户以后的事前检验已有 ${after} 个交易日` : '开户以后的事前检验还没有数据，目前都是补录', a.dates.length > 1 ? curves(a.dates, a.curves, lineColors, { height: 330 }) : empty('记账满两天后开始画线。')),
         a.plan ? plan(a.plan) : sheet('c4', '调仓信号', null, h('p', { class: 'lead' }, `下一个信号在 ${a.next_signal || '本周最后一个交易日'} 收盘后产生，下个交易日开盘成交。成交前更新数据，这里会列出买卖计划。`), h('table', { style: { marginTop: '14px' } }, h('tbody', {}, a.signals.slice(0, 6).map(s => h('tr', {}, h('td', {}, md(s.signal_date) + ' 信号'), h('td', {}, md(s.exec_date) + ' 成交'), h('td', { class: 'r' }, h('span', { class: 'tag ' + (s.timely ? 'good' : 'warn') }, s.timely ? '事前' : '补录')))))))),
       h('div', { class: 'grid' }, sheet('c12', '持仓', `${a.live ? '实时价约 3 分钟更新一次' : a.date + ' 收盘'}`, holdings(a, nav))),
+      h('div', { class: 'grid' }, sheet('c12', '要留意', '持仓和自选股的涨跌停、大幅波动、偏空公告和相关快讯；只列事实', alertList(ctx.live()?.alerts || []))),
       h('div', { class: 'grid' }, sheet('c7', '成交记录', '最近 300 笔', trades(a.trades)), sheet('c5', '策略规则', null, h('p', { class: 'lead' }, a.description), h('ul', { class: 'rules', style: { marginTop: '12px' } }, a.rules.split('；').map(r => h('li', {}, r)))))); };
   root.append(h('div', { class: 'band' }, h('div', { class: 'wrap', style: { paddingBottom: 0 } }, await watchlist(ctx))));
   let first = true;

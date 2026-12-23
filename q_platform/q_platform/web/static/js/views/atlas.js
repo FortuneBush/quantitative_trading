@@ -1,6 +1,6 @@
 // 大盘：全市场按申万行业、板块、市值分层看。数据是实时采集算好的 /api/atlas（见 sentiment/atlas.py）。
 import { h, get, sheet, empty, pct, num, stats, segmented, table, chart, base, css, mix, move, dir, md } from '../lib.js';
-import { indexRow } from '../parts.js';
+import { indexRow, swing, breadth } from '../parts.js';
 import { masthead } from '../scene.js';
 
 const COLOR = { today: ['pct', '今日'], d5: ['ret5', '近 5 日'], d20: ['ret20', '近 20 日'] };
@@ -14,14 +14,14 @@ function shade(x, full) {
   const t = Math.min(1, Math.abs(x) / full);
   return [mix(css('calm'), css(x >= 0 ? 'up' : 'down'), t ** .8), t > .62 ? css('ground') : css('ink')];
 }
-const swing = (x, top) => h('span', { class: 'swing', title: pct(x) }, x == null ? null : h('i', { style: { [x >= 0 ? 'left' : 'right']: '50%', width: Math.min(50, Math.abs(x) / top * 50) + '%', background: `var(--${x >= 0 ? 'up' : 'down'})`, transformOrigin: x >= 0 ? 'left' : 'right' } }));
-const breadth = g => h('span', { class: 'breadth', title: `上涨 ${g.up}，下跌 ${g.down}，平 ${g.count - g.up - g.down}` }, h('i', { style: { width: g.up / g.count * 100 + '%' } }), h('u', { style: { width: (g.count - g.up - g.down) / g.count * 100 + '%' } }));
 
 export default async function (root, ctx) {
   let a = await get('/api/atlas').catch(() => null);
   if (!a?.available) return root.append(await masthead('大盘', '', { sky: 'glow' }), h('div', { class: 'wrap', style: { paddingTop: '40px' } }, empty('实时采集还没有算出全市场的分类数据。服务器上的采集进程启动几分钟后这里就有内容。')));
   const order = [...a.groups.industry].filter(g => g.pct != null).sort((x, y) => y.pct - x.pct), m0 = a.market;
   const state = { size: 'cap', color: 'today', level: innerWidth < 700 ? 'sector' : 'stock', focus: null, relative: true };
+  const asked0 = ctx.args?.length ? +ctx.args[0] : null;                 // 从总览点行业进来：#/atlas/<行业编号>
+  if (asked0 != null && a.groups.industry.some(g => g.id === asked0)) state.focus = asked0;
   const top = h('div', { class: 'wrap' }), body = h('div', { class: 'wrap', style: { paddingTop: '64px' } });
   root.append(await masthead('大盘', `${day(a.quote_time)}，按流通市值加权全市场 ${pct(m0.pct)}，${num(m0.up)} 只上涨、${num(m0.down)} 只下跌`,
     { sky: 'glow', main: order.length > 2 ? { values: order.map(g => g.pct), peaked: true, label: i => `${order[i].name}\n${pct(order[i].pct)}，${order[i].up}/${order[i].count} 只上涨` } : null }, `近山是 ${order.length} 个申万一级行业今天的涨跌幅`), top, body);
@@ -122,6 +122,7 @@ export default async function (root, ctx) {
     sheet('', '申万行业', '点一行，在热力图里看这个行业的成分股', list),
     sheet('', '行业轮动', [`最近 ${a.rotation.dates.length} 个交易日，每格是一个行业一天的表现，按区间合计从强到弱排`, h('span', { class: 'right' }, segmented([[true, '相对大盘'], [false, '自身涨跌']], state.relative, k => { state.relative = k; drawRotation(); }))], matrix));
   draw(ctx.live());
+  if (state.focus != null) setTimeout(() => heat.closest('section')?.scrollIntoView({ block: 'start' }), 500);
   let seen = a.quote_time, asked = Date.now();
   await ctx.onLive(async v => {                                        // 报价更新了才重新取：一份有四百多 KB，最多三分钟取一次
     drawTop(v); if (Date.now() - asked < 170000) return; asked = Date.now();

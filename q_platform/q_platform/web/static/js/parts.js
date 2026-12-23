@@ -41,6 +41,12 @@ export function themeList(items, count) {
     h('div', { class: 'r ' + dir(t.pct) }, pct(t.pct)),
     h('div', { class: 'lead2', title: t.leaders.map(l => l.name + ' ' + pct(l.pct, 1)).join('  ') }, t.limits ? h('span', { class: 'tag pos', style: { marginRight: '7px' } }, t.limits + ' 涨停') : null, t.leaders.slice(0, 2).map(l => l.name).join('、')))));
 }
+// 居中的涨跌条（top 是打满的幅度）和上涨 / 平 / 下跌家数条
+export const swing = (x, top) => h('span', { class: 'swing', title: pct(x) }, x == null ? null : h('i', { style: { [x >= 0 ? 'left' : 'right']: '50%', width: Math.min(50, Math.abs(x) / top * 50) + '%', background: `var(--${x >= 0 ? 'up' : 'down'})`, transformOrigin: x >= 0 ? 'left' : 'right' } }));
+export const breadth = g => h('span', { class: 'breadth', title: `上涨 ${g.up}，下跌 ${g.down}，平 ${g.count - g.up - g.down}` }, h('i', { style: { width: g.up / g.count * 100 + '%' } }), h('u', { style: { width: (g.count - g.up - g.down) / g.count * 100 + '%' } }));
+// 归纳的句子：其中的 +1.23% / −1.23% 上色，文字照样作为文本节点插入
+export const signed = text => text.split(/([+−]\d[\d,.]*%)/).map((s, i) => i % 2 ? h('span', { class: 'num ' + (s[0] === '+' ? 'up' : 'down') }, s) : s);
+export const briefList = items => h('ul', { class: 'brief' }, items.map(x => h('li', {}, h('b', {}, x.label), h('p', {}, signed(x.text)))));
 export const alertList = (alerts, count = 6) => alerts.length ? h('ul', { class: 'alerts' }, alerts.slice(0, count).map(a => h('li', { class: a.level }, h('b', {}, a.title), h('span', {}, a.detail)))) : empty('目前没有触发提醒。持仓和自选股大幅波动、偏空公告、普跌时会出现在这里。');
 export function newsItem(n, { body = true, tags = true } = {}) {
   const same = n.content.startsWith(n.title.replace(/…$/, '')), title = same && n.content.length <= 110 ? n.content : n.title;       // 没有标题的电报：正文就是标题
