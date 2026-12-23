@@ -1,6 +1,7 @@
 """界面接口测试：临时目录里的小数据，本机回环上的真实 HTTP 服务。"""
 
 import json
+import os
 import sqlite3
 import threading
 import urllib.error
@@ -74,8 +75,9 @@ def test_strategy_detail(site):
     call, _, tmp = site
     s = call("/api/strategies/reversal_w")[1]
     assert s["drawdown"] == [0.0, 0.0, -0.25] and s["notes"] == ["一条"] and s["risk"] is None
-    for base, shown in (("other_w", False), ("reversal_w", True)):                # 回撤控制的对比只挂在它的底子策略上
+    for stamp, (base, shown) in enumerate((("other_w", False), ("reversal_w", True))):   # 回撤控制的对比只挂在它的底子策略上
         (tmp / "strategy/drawdown.json").write_text(json.dumps({"base": {"name": base}, "decision": "x"}), encoding="utf-8")
+        os.utime(tmp / "strategy/drawdown.json", (1_700_000_000 + stamp, 1_700_000_000 + stamp))   # 缓存按修改时间判断，连写两次可能落在同一个时间刻度
         assert (call("/api/strategies/reversal_w")[1]["risk"] is not None) == shown
     assert [y["year"] for y in s["yearly"]] == ["2024", "2025"] and s["yearly"][1]["策略"] == -0.25 and s["yearly"][1]["股池等权"] == pytest.approx(0.1)
     assert call("/api/strategies/nope")[0] == 404
