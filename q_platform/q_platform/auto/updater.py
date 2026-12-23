@@ -14,7 +14,8 @@
 * 更新没有完成时隔 1 小时、3 小时各重试一次，一个交易日最多 3 次，之后等人来看；
 * 别处已经有更新在跑（手动启动的，或本进程重启前启动的）就等它结束。
 
-本进程只用标准库，探测另起进程（带时限）。停掉本进程不会打断已经在跑的更新。
+本进程只用标准库，探测另起进程（带时限）。停掉本进程不会打断已经在跑的更新。更新运行的是脚本的副本
+（scripts/.daily_update.auto.sh），所以更新期间同步代码不会把它跑乱。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -309,7 +311,16 @@ def probe_process(data: Path, day: str, budget: float = PROBE_BUDGET) -> Tuple[i
 
 
 def start_update(script: Path, day: str) -> Any:
-    return subprocess.Popen(["bash", str(script), day], stdin=subprocess.DEVNULL)   # 输出进本进程的日志，详细的在 data/logs/daily-<日>.log
+    """运行脚本的一份副本：bash 边读边执行，更新要跑几个小时，这期间同步代码改写了原脚本也不会跑乱。
+
+    副本和原脚本放在同一个目录（脚本靠自己的位置找项目根目录）。输出进本进程的日志，详细的在 data/logs/daily-<日>.log。
+    """
+
+    copy = script.with_name(".{}.auto{}".format(script.stem, script.suffix))
+    temporary = copy.with_name(copy.name + ".tmp")
+    shutil.copyfile(script, temporary)
+    temporary.replace(copy)                                                  # 换成新文件而不是改写旧的
+    return subprocess.Popen(["bash", str(copy), day], stdin=subprocess.DEVNULL)
 
 
 def locked(path: Path) -> bool:
