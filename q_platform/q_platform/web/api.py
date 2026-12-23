@@ -1,4 +1,4 @@
-"""界面接口：把各模块已经算好的结果整理成 JSON。除自选股名单外全部只读，不触发任何计算。"""
+"""界面接口：把各模块已经算好的结果整理成 JSON。除自选股名单和自动更新的开关、间隔外全部只读，不触发任何计算。"""
 
 from __future__ import annotations
 
@@ -148,7 +148,7 @@ class Api:
 
     def factors(self) -> Optional[Dict[str, Any]]:
         found = self._json("factors", "latest.json")
-        return dict(found, selection=self._json("factors", "selection.json")) if found else None
+        return dict(found, selection=self._json("factors", "selection.json"), exclusion=self._json("strategy", "exclusion.json")) if found else None
 
     def system(self) -> Dict[str, Any]:
         logs = sorted((self.data / "logs").glob("daily-????-??-??.log")) if (self.data / "logs").exists() else []
@@ -249,3 +249,22 @@ class Api:
             temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
             temporary.replace(path)
         return self.watchlist()
+
+    # ---- 自动更新 ----
+    def auto(self) -> Dict[str, Any]:
+        """自动更新的开关、间隔和现状（常驻进程 q_platform.auto 写的）。"""
+
+        from q_platform.auto import updater
+
+        return updater.summary(self.data)
+
+    def set_auto(self, enabled: Any, minutes: Any) -> Dict[str, Any]:
+        """只改设置文件，常驻进程下次醒来（十几秒内）照新的做；这里不启动任何更新。"""
+
+        from q_platform.auto import updater
+
+        try:
+            updater.write_config(self.data, enabled, minutes)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        return self.auto()

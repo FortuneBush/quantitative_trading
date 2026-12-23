@@ -15,7 +15,7 @@ export default async function (root) {
     { key: 'long', label: '多头年超额', right: true, value: x => x.long_excess_ann, cell: x => move(x.long_excess_ann, 1) }, { key: 'turn', label: '周换手', right: true, value: x => x.long_turnover, cell: x => pct(x.long_turnover, 0, false) }],
     list, { sort: ['ic', 'desc'], selected: list[0].name, pick: { key: x => x.name, go: show } })), detail),
     sheet('', '逐年稳定性', '每格是该年平均 IC；颜色越亮越强，两种颜色代表两个方向', h('div', { class: 'scroll' }, h('div', { style: { minWidth: '820px' } }, heat(list)))),
-    f.selection ? fundamentals(f.selection) : null));
+    f.selection ? fundamentals(f.selection) : null, f.exclusion ? screening(f.exclusion) : null));
   show(list[0]);
 }
 // 质量、估值、分红因子：只用 2015-2022 年筛选，和上面的周频全区间结果口径不同，单独列
@@ -27,6 +27,17 @@ function fundamentals(s) {
       { key: 't', label: 't 值', right: true, value: x => x.t, cell: x => num(x.t, 2) }, { key: 'years', label: '有效年份', right: true, value: x => x.positive_years, cell: x => `${x.positive_years} / ${Object.keys(x.yearly).length}` },
       { key: 'net', label: '最好一组净超额', right: true, value: x => x.net_excess_ann, cell: x => move(x.net_excess_ann, 1) }, { key: 'clean', label: '剔除更正公司后 IC', right: true, value: x => x.clean_ic, cell: x => num(x.clean_ic, 3) },
       { key: 'kept', label: '结论', cell: x => x.kept ? '入选' : '未入选' }], rows, { sort: ['t', 'desc'] }));
+}
+// 把入选因子当排除条件加到反转策略上：只在研发段比较"加"与"不加"，判定只看 decides 那一行
+function screening(e) {
+  const rows = [{ label: '不加排除', ...e.base.stats }, ...e.variants.map(v => ({ label: `排除最差 ${pct(v.fraction, 0, false)}`, role: v.decides ? '判定' : '参考', ...v.stats, diff: v.paired.diff_annual, diff_ir: v.paired.info_ratio, better: `${v.paired.better_years} / ${v.paired.years}` }))];
+  const dash = (v, show) => v == null ? '—' : show(v);
+  return sheet('', '当作排除条件', `在周频反转组合（10 万本金版）上先挡掉基本面最差的一批；只用 ${e.period[0].slice(0, 4)} 至 ${e.period[1].slice(0, 4)} 年`,
+    h('p', { class: 'lead' }, `${e.decision}。${e.reasons.length ? e.reasons.join('；') + '。' : ''}`),
+    table([{ key: 'label', label: '方案', cell: x => [h('b', {}, x.label), x.role ? h('span', { class: 'code' }, x.role) : null] }, { key: 'ret', label: '年化', right: true, cell: x => move(x.annual_return, 1) },
+      { key: 'dd', label: '最大回撤', right: true, cell: x => pct(x.max_drawdown, 1, false) }, { key: 'ex', label: '相对股池超额', right: true, cell: x => move(x.excess_annual, 1) },
+      { key: 'diff', label: '和不加相比每年', right: true, cell: x => dash(x.diff, v => move(v, 1)) }, { key: 'ir', label: '差的信息比率', right: true, cell: x => dash(x.diff_ir, v => num(v, 2)) },
+      { key: 'better', label: '更好的年份', right: true, cell: x => x.better || '—' }], rows));
 }
 const icBar = v => h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px' } }, h('span', { style: { display: 'inline-block', width: '90px', height: '7px', position: 'relative', background: 'linear-gradient(var(--rule),var(--rule)) center/1px 100% no-repeat' } }, h('i', { style: { position: 'absolute', top: 0, height: '7px', borderRadius: '3px', width: Math.min(45, Math.abs(v) * 560) + 'px', [v < 0 ? 'right' : 'left']: '45px', background: v < 0 ? 'var(--cold)' : 'var(--hot)' } })), num(v, 3));
 const groups = x => chart(250, () => ({ ...base({ grid: { top: 30 } }), tooltip: { ...base().tooltip, axisPointer: { type: 'shadow', shadowStyle: { color: css('shade') } }, formatter: p => `${p[0].name}<br>后一周平均 <b>${pct(p[0].value)}</b>` },
