@@ -34,7 +34,7 @@ function screening(e) {
   const dash = (v, show) => v == null ? '—' : show(v);
   return sheet('', '当作排除条件', `在周频反转组合（10 万本金版）上先挡掉基本面最差的一批；只用 ${e.period[0].slice(0, 4)} 至 ${e.period[1].slice(0, 4)} 年`,
     h('p', { class: 'lead' }, `${e.decision}。${e.reasons.length ? e.reasons.join('；') + '。' : ''}`),
-    table([{ key: 'label', label: '方案', cell: x => [h('b', {}, x.label), x.role ? h('span', { class: 'code' }, x.role) : null] }, { key: 'ret', label: '年化', right: true, cell: x => move(x.annual_return, 1) },
+    table([{ key: 'label', label: '方案', cell: x => h('span', { style: { whiteSpace: 'nowrap' } }, h('b', {}, x.label), x.role ? h('span', { class: 'code' }, x.role) : null) }, { key: 'ret', label: '年化', right: true, cell: x => move(x.annual_return, 1) },
       { key: 'dd', label: '最大回撤', right: true, cell: x => pct(x.max_drawdown, 1, false) }, { key: 'ex', label: '相对股池超额', right: true, cell: x => move(x.excess_annual, 1) },
       { key: 'diff', label: '和不加相比每年', right: true, cell: x => dash(x.diff, v => move(v, 1)) }, { key: 'ir', label: '差的信息比率', right: true, cell: x => dash(x.diff_ir, v => num(v, 2)) },
       { key: 'better', label: '更好的年份', right: true, cell: x => x.better || '—' }], rows));
