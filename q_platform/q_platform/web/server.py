@@ -1,7 +1,7 @@
 """只绑定本机回环地址的小型 HTTP 服务（标准库）。没有登录，通过 SSH 端口转发访问；不要改成对外监听，公网访问走 gateway.py。
 
 * 只接受 Host 为 127.0.0.1 / localhost 的请求（防 DNS 重绑定）；
-* 唯一的写操作是自选股名单，要求 JSON 且 Origin 与 Host 同源；
+* 写操作只有两个：自选股名单、自动更新的开关和间隔，都要求 JSON 且 Origin 与 Host 同源；
 * 静态文件只从 static/ 目录取。
 """
 
@@ -26,7 +26,9 @@ CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data
 
 def make_handler(api: Api) -> type:
     routes = {"/api/live": api.live, "/api/news": api.news, "/api/mood": api.mood, "/api/paper": api.paper,
-              "/api/strategies": api.strategies, "/api/factors": api.factors, "/api/system": api.system, "/api/watchlist": api.watchlist}
+              "/api/strategies": api.strategies, "/api/factors": api.factors, "/api/system": api.system, "/api/watchlist": api.watchlist, "/api/auto": api.auto}
+    changes = {"/api/watchlist": lambda body: api.change_watchlist(str(body.get("action")), str(body.get("symbol"))),
+               "/api/auto": lambda body: api.set_auto(body.get("enabled"), body.get("minutes"))}
 
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "QuantDesk", ""
@@ -91,14 +93,16 @@ def make_handler(api: Api) -> type:
             origin = self.headers.get("Origin")
             if not self._allowed() or (origin and urlsplit(origin).netloc != self.headers.get("Host")):
                 return self._json({"error": "只接受同源请求"}, 403)
-            if self.path != "/api/watchlist" or not self.headers.get("Content-Type", "").startswith("application/json"):
+            change = changes.get(self.path)
+            if change is None or not self.headers.get("Content-Type", "").startswith("application/json"):
                 return self._json({"error": "没有这个接口"}, 404)
             try:
                 body = json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length") or 0))) or b"{}")
-                action, symbol = str(body.get("action")), str(body.get("symbol"))
-            except (ValueError, AttributeError):
+                if not isinstance(body, dict):
+                    raise ValueError("要一个对象")
+            except ValueError:
                 return self._json({"error": "请求内容不是 JSON"}, 400)
-            return self._answer(lambda: api.change_watchlist(action, symbol))
+            return self._answer(lambda: change(body))
 
         def _static(self, name: str) -> None:
             target = (STATIC / name).resolve()

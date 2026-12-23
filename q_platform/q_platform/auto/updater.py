@@ -253,7 +253,12 @@ def summary(data: Path, now: Optional[datetime] = None) -> Dict[str, Any]:
         state, message = "waiting", "已打开，马上开始检查"
     out = dict(config, alive=alive, state=state, message=message, have=latest_finished(data), history=(status.get("history") or [])[-5:])
     out.update({k: status.get(k) for k in ("target", "checked")})
-    out.update({k: status.get(k) if alive and state not in ("off", "down") else None for k in ("next", "started")})
+    out["started"] = status.get("started") if alive and state == "running" else None
+    try:                                                                    # 按现在的间隔算，改了间隔不用等常驻进程醒来
+        waits = alive and state in ("idle", "waiting", "failed") and status.get("next")
+        out["next"] = (datetime.strptime(str(status.get("checked")), STAMP) + timedelta(minutes=config["minutes"])).strftime(STAMP) if waits else None
+    except ValueError:
+        out["next"] = None
     return out
 
 

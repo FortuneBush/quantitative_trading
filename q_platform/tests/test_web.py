@@ -100,6 +100,21 @@ def test_watchlist_round_trip_and_guards(site):
     assert call("/api/watchlist", {"action": "remove", "symbol": "000001"}, Origin=base)[1] == []
 
 
+def test_auto_update_switch_round_trip_and_guards(site):
+    call, base, root = site
+    assert call("/api/auto")[1] == {"enabled": True, "minutes": 30, "alive": False, "state": "down", "message": "自动更新进程没有在运行", "have": None, "history": [],
+                                    "target": None, "checked": None, "next": None, "started": None}
+    saved = call("/api/auto", {"enabled": False, "minutes": 60}, Origin=base)[1]
+    assert (saved["enabled"], saved["minutes"]) == (False, 60) and json.loads((root / "auto" / "config.json").read_text(encoding="utf-8")) == {"enabled": False, "minutes": 60}
+    for bad in ({"enabled": True, "minutes": 1}, {"enabled": "true", "minutes": 30}, {"minutes": 30}, {"enabled": True, "minutes": "30"}, [True, 30]):
+        assert call("/api/auto", bad)[0] == 400
+    assert call("/api/auto", {"enabled": True, "minutes": 15}, Origin="http://evil.example")[0] == 403
+    assert call("/api/auto", {"enabled": True, "minutes": 15}, Host="evil.example")[0] == 403
+    assert call("/api/auto")[1]["minutes"] == 60                                       # 被拒绝的都没有写进去
+    (root / "logs" / "status-2026-12-21.json").write_text(json.dumps({"complete": True}), encoding="utf-8")
+    assert call("/api/auto")[1]["have"] == "2026-12-21"
+
+
 def test_host_check_and_static_files(site):
     call, _, _ = site
     assert call("/api/live", Host="evil.example")[0] == 403
