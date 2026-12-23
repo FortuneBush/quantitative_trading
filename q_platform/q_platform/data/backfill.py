@@ -2,7 +2,6 @@
 
 import argparse
 import faulthandler
-import fcntl
 import logging
 import sqlite3
 from collections import defaultdict
@@ -302,6 +301,10 @@ def main():
         parser.error("invalid date range, workers or passes")
     from .transport import limited_http
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        import fcntl  # not on Windows: importing this module (tests, tooling) must still work there
+    except ImportError:
+        parser.error("backfill needs fcntl file locks; run it on the Linux server")
     with Path(args.db + ".backfill.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with SQLiteStorage(args.db) as db, limited_http(50, direct=args.direct):
