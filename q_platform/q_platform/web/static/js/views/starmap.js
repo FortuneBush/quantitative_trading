@@ -167,12 +167,12 @@ export default async function (root, ctx) {
   // ---- 下面：复盘的日期和时点，颜色的刻度 ----
   const bar = h('div', { class: 'under' }), legend = h('div', { class: 'steps' });
   const marksOf = day => R.days.find(d => d.day === day)?.marks || [];
-  const show = async (day, mark) => {                                   // mark 为空：回到实时
-    playing = 0; state.day = day;
+  const show = async (day, mark, byPlay) => {                           // mark 为空：回到实时。用户自己点的会停掉正在播放的
+    if (!byPlay) playing = 0; state.day = day;
     if (mark) { const have = files.get(day); if (!have?.marks[mark]) { const body = await get('/api/replay?day=' + day).catch(() => null); if (body) files.set(day, body); } }
     state.replay = mark && files.get(day)?.marks[mark] ? { day, mark } : null; bind(); if (!usable(state.color)) state.color = 'pct';
     drawSide(); drawBar(); update(false); };
-  const play = async () => { const day = state.day || a.day, token = ++playing; for (const m of marksOf(day)) { if (token !== playing) return; await show(day, m); playing = token; drawBar(); await new Promise(r => setTimeout(r, 1100)); } if (token === playing) { playing = 0; drawBar(); } };
+  const play = async () => { const day = state.day || a.day, token = ++playing; for (const m of marksOf(day)) { await show(day, m, true); if (token !== playing) return; await new Promise(r => setTimeout(r, 1100)); if (token !== playing) return; } playing = 0; drawBar(); };
   const drawBar = () => { const day = state.day || a.day, have = marksOf(day), r = state.replay, days = R.days.some(d => d.day === a.day) ? R.days : [{ day: a.day, marks: [] }, ...R.days], lv = full(), turn = state.color === 'turn';
     legend.replaceChildren(...(turn ? [0, .25, .5, .75, 1] : [-1, -.75, -.5, -.25, 0, .25, .5, .75, 1]).map(t => { const [fill, dark] = tone(t * lv); return h('span', { style: { background: fill, color: dark ? C.ground : C.ink } }, turn ? pct(t * lv, 1, false) + (t === 1 ? '+' : '') : pct(t * lv, Math.abs(t * lv * 100 - Math.round(t * lv * 100)) < 1e-6 ? 0 : 1)); }));
     bar.replaceChildren(h('span', { class: 'dim' }, '复盘'),
