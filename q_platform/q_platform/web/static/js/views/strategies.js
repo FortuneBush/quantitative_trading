@@ -1,20 +1,16 @@
 import { h, get, sheet, empty, stats, table, pct, num, move, dir, chart, base, axisX, axisY, css, lineColors } from '../lib.js';
-import { curves, TIME_GRID, years } from '../parts.js';
-import { masthead } from '../scene.js';
+import { curves, TIME_GRID, years, pageHead } from '../parts.js';
 const EW = 'vs 股池等权', seg = (s, k) => s.summary[k] || {};
 
 export default async function (root, ctx) {
   const list = await get('/api/strategies');
-  if (!list.length) return root.append(await masthead('策略', '', { sky: 'violet' }), h('div', { class: 'wrap' }, empty('还没有回测结果。在服务器上运行 python -m q_platform.strategy run --all。')));
+  if (!list.length) return root.append(pageHead('策略'), h('div', { class: 'wrap' }, empty('还没有回测结果。在服务器上运行 python -m q_platform.strategy run --all。')));
   const want = ctx.args[0] || 'reversal_small_w', start = list.some(s => s.strategy === want) ? want : list[0].strategy, detail = h('div', { class: 'wrap', style: { paddingTop: '64px' } });
-  // 近山是选中策略的净值，远山依次是中证1000、沪深300、股池等权（都取对数）
-  const land = s => { const log = k => s.series[k].map(x => x > 0 ? Math.log(x) : NaN).map((x, i, v) => Number.isFinite(x) ? x : v.slice(0, i).findLast(Number.isFinite) ?? 0), step = Math.max(1, Math.ceil(s.dates.length / 420)), thin = v => v.filter((_, i) => i % step === 0), at = thin(s.dates), nav = thin(s.series['策略']);
-    return { main: { values: thin(log('策略')), label: i => `${at[i]}\n净值 ${num(nav[i], 2)}` }, far: ['中证1000', '沪深300', '股池等权'].map(k => thin(log(k))) }; };
-  const load = name => get('/api/strategies/' + name), begin = await load(start), l = land(begin);
-  const head = await masthead('策略', `${list.length} 个策略的回测，已扣佣金、税费和滑点。${list[0].dev_end.slice(0, 4)} 年底以前用于研发，之后是样本外`, { sky: 'violet', ...l }, '近山是选中策略的净值');
+  const load = name => get('/api/strategies/' + name), begin = await load(start);
+  const head = pageHead('策略', `${list.length} 个策略的回测，已扣佣金、税费和滑点。${list[0].dev_end.slice(0, 4)} 年底以前用于研发，之后是样本外`);
   let asked = start;
   const fill = async s => detail.replaceChildren(await view(s));
-  const show = async name => { asked = name; const s = await load(name); if (asked !== name) return; history.replaceState(null, '', '#/strategies/' + name); const n = land(s); head.change(n.main, n.far); await fill(s); };
+  const show = async name => { asked = name; const s = await load(name); if (asked !== name) return; history.replaceState(null, '', '#/strategies/' + name); await fill(s); };
   root.append(head, h('div', { class: 'wrap', style: { paddingTop: '26px' } }, sheet('', '对比', '点一行看详情', table([
     { key: 'label', label: '策略', cell: s => [h('b', {}, s.label), h('div', { class: 'sub' }, `本金 ${num(s.capital)}`)] },
     { key: 'verdict', label: '样本外门槛', cell: s => h('span', { class: 'tag ' + (s.verdict === '通过' ? 'good' : '') }, s.verdict) },

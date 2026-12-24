@@ -1,6 +1,11 @@
 // 多个页面共用的组成部分。
-import { h, pct, num, dir, css, chart, base, axisX, axisY, clock, empty, heatColor, stage } from './lib.js';
+import { h, get, pct, num, dir, css, chart, base, axisX, axisY, clock, empty, heatColor, stage } from './lib.js';
 
+// 页首：一行标题、一句话
+export const pageHead = (title, sub, ...more) => h('header', { class: 'head' }, h('h1', {}, title), sub ? h('p', {}, sub) : null, ...more);
+// 过去一年每天的市场情绪（/api/mood）：几个页面共用一次请求
+let moodCache;
+export const yearMood = () => (moodCache ||= get('/api/mood').catch(() => null)).then(m => { if (!m) moodCache = null; return m; });
 export const indexRow = live => h('div', { class: 'indices' }, (live?.indices || []).map(i => h('div', {}, h('span', {}, i.name), h('b', {}, num(i.price, 2)), h('em', { class: dir(i.pct) }, pct(i.pct)))));
 // 一句话概括盘面：只陈述涨跌家数
 export function headline(p) {
@@ -66,6 +71,6 @@ export function curves(dates, series, colors, { height = 320, log = false, area 
   return chart(height, () => { const c = colors();
     return { ...base({ grid: log ? TIME_GRID(44) : { top: 44 } }), legend: { top: 0, left: 0, icon: 'roundRect', itemWidth: 16, itemHeight: 3, textStyle: { color: css('ink-2'), fontSize: 14.5 }, itemGap: 22, inactiveColor: '#5f6f88', inactiveBorderColor: '#5f6f88', selected: { '中证1000': false, '中证全指': false } },
       tooltip: { ...base().tooltip, order: 'valueDesc', valueFormatter: v => v == null ? '—' : pct(v - 1, 1) }, xAxis: log ? years(dates) : axisX(dates, { label: { formatter: d => d.slice(5) } }), yAxis: axisY({ axis: log ? { type: 'log', logBase: 2 } : {}, label: { formatter: v => log ? String(+v.toFixed(3)) : pct(v - 1, dates.length > 60 ? 0 : 1) } }),
-      series: Object.entries(series).map(([name, data], i) => ({ name, type: 'line', data, showSymbol: dates.length < 12, symbolSize: 6, color: c[name], lineStyle: { width: i ? 1.5 : 2.8, type: name.startsWith('中证') ? 'dashed' : 'solid' }, areaStyle: i || !log ? undefined : { origin: 'start', opacity: .3, color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: css('moon') }, { offset: 1, color: '#ffd89c00' }] } }, z: i ? 2 : 5, connectNulls: true,
+      series: Object.entries(series).map(([name, data], i) => ({ name, type: 'line', data, showSymbol: dates.length < 12, symbolSize: 6, color: c[name], lineStyle: { width: i ? 1.5 : 2.8, type: name.startsWith('中证') ? 'dashed' : 'solid' }, areaStyle: i || !log ? undefined : { origin: 'start', opacity: .3, color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: css('accent') }, { offset: 1, color: '#e2c07c00' }] } }, z: i ? 2 : 5, connectNulls: true,
         markArea: i || !area ? undefined : { silent: true, itemStyle: { color: '#ffffff0d' }, label: { color: css('ink-2'), fontSize: 14, position: 'insideTop' }, data: [[{ name: area[1], xAxis: area[0] }, { xAxis: dates.at(-1) }]] } })) }; });
 }

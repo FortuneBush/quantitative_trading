@@ -1,5 +1,5 @@
 import { h, get, post, sheet, empty, table, num, md, clock, segmented } from '../lib.js';
-import { masthead } from '../scene.js';
+import { pageHead } from '../parts.js';
 const span = s => s == null ? '' : s < 90 ? s + ' 秒' : s < 5400 ? Math.round(s / 60) + ' 分钟' : (s / 3600).toFixed(1) + ' 小时', size = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
 const STATE = { ok: '完成', partial: '部分完成', failed: '失败', running: '进行中' };
 // 自动更新：状态对应的圆点样式、可选的检查间隔（分钟）
@@ -9,7 +9,7 @@ const when = (s, today) => s.slice(0, 10) === today ? clock(s) : md(s) + ' ' + c
 
 export default async function (root) {
   let [s, a] = await Promise.all([get('/api/system'), get('/api/auto')]);
-  const kinds = s.coverage.filter(r => r.count > 0), left = h('div', { class: 'c5 stack' }), hint = h('p', { class: 'sub', role: 'status', style: { margin: '10px 0 0' } });
+  const left = h('div', { class: 'c5 stack' }), hint = h('p', { class: 'sub', role: 'status', style: { margin: '10px 0 0' } });
   const change = async pace => {
     try { a = await post('/api/auto', pace === 'off' ? { enabled: false, minutes: a.minutes } : { enabled: true, minutes: pace }); hint.textContent = pace === 'off' ? '已关闭。已经在跑的更新会跑完。' : `已保存，每 ${every(pace)}检查一次。`; }
     catch (e) { hint.textContent = '没有保存：' + e.message; }
@@ -17,7 +17,7 @@ export default async function (root) {
   };
   const draw = () => left.replaceChildren(automatic(a, change, hint), progress(s.update));
   draw();
-  root.append(await masthead('数据与系统', '采集、清洗和计算都在服务器上完成', { sky: 'night', main: kinds.length > 2 ? { values: kinds.map(r => Math.log10(r.count)), peaked: true, label: i => `${kinds[i].label}\n${num(kinds[i].count)} ${kinds[i].unit}` } : null }, kinds.length > 2 ? '每座山峰是一类数据，越高数量越多（按数量级）' : null),
+  root.append(pageHead('数据与系统', '采集、清洗和计算都在服务器上完成'),
     h('div', { class: 'wrap', style: { paddingTop: '34px' } }, h('div', { class: 'grid' }, left,
       h('div', { class: 'c7 stack' },
         sheet('', '数据覆盖', null, table([{ key: 'label', label: '数据', cell: r => [r.label, r.note ? h('div', { class: 'sub' }, r.note) : null] }, { key: 'count', label: '数量', right: true, cell: r => `${num(r.count)} ${r.unit}` }, { key: 'first', label: '最早', right: true, cell: r => (r.first || '—').slice(0, 10) }, { key: 'last', label: '最新', right: true, cell: r => (r.last || '—').slice(0, 10) }], s.coverage)),

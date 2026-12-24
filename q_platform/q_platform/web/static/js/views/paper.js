@@ -1,11 +1,10 @@
 import { h, get, post, sheet, empty, stats, table, stock, move, pct, num, dir, md, lineColors, segmented } from '../lib.js';
-import { curves, ripple, alertList } from '../parts.js';
-import { masthead } from '../scene.js';
+import { curves, ripple, alertList, pageHead } from '../parts.js';
 
 export default async function (root, ctx) {
   const accounts = await get('/api/paper');
-  const body = h('div', { class: 'wrap' }), a0 = accounts[0], moved = (a0?.positions || []).filter(p => p.pct != null);
-  root.append(await masthead('模拟盘', a0 ? `${a0.label}，本金 ${num(a0.capital)} 元，${a0.created_at.slice(0, 10)} 开户` : '', { sky: 'rose', main: moved.length > 2 ? { values: moved.map(p => p.pct), peaked: true, label: i => `${moved[i].name}\n今日 ${pct(moved[i].pct)}` } : null }, moved.length > 2 ? '每座山峰是一只持仓，越高表示今天涨得越多' : null), body);
+  const body = h('div', { class: 'wrap' }), a0 = accounts[0];
+  root.append(pageHead('模拟盘', a0 ? `${a0.label}，本金 ${num(a0.capital)} 元，${a0.created_at.slice(0, 10)} 开户` : ''), body);
   const draw = list => { const a = list[0]; if (!a) { body.replaceChildren(empty('还没有模拟账户。')); return; }
     const nav = a.live?.nav ?? a.nav, created = a.created_at.slice(0, 10), after = a.dates.filter(d => d >= created).length;
     body.replaceChildren(stats([['当前估值', num(nav), a.live ? '按实时价' : a.date + ' 收盘'], ['累计', pct(nav / a.capital - 1), null, dir(nav / a.capital - 1)], a.live ? ['今日', pct(nav / a.nav - 1), null, dir(nav / a.nav - 1)] : null, ['现金', num(a.cash)], ['持仓', a.positions.length, '只'], ['累计成本', num(a.cost)], ['下一个信号', md(a.next_signal), '收盘后']]),

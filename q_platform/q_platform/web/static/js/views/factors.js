@@ -1,10 +1,9 @@
 import { h, get, sheet, empty, table, pct, num, move, chart, base, axisX, axisY, css } from '../lib.js';
-import { masthead } from '../scene.js';
+import { pageHead } from '../parts.js';
 
 export default async function (root) {
   const f = await get('/api/factors');
-  const order = f?.factors || [];
-  root.append(await masthead('因子', f ? `${f.start} 至 ${f.end}，每周调仓 ${f.periods} 期，平均 ${num(f.pool_size)} 只股票，未扣成本` : '', { sky: 'ice', main: f ? { values: order.map(x => Math.abs(x.ic_mean)), peaked: true, label: i => `${order[i].label}\nIC 均值 ${num(order[i].ic_mean, 3)}` } : null }, f ? '每座山峰是一个因子，越高越有效' : null));
+  root.append(pageHead('因子', f ? `${f.start} 至 ${f.end}，每周调仓 ${f.periods} 期，平均 ${num(f.pool_size)} 只股票，未扣成本` : ''));
   if (!f) return root.append(h('div', { class: 'wrap' }, empty('还没有因子评估结果。在服务器上运行 python -m q_platform.factors eval --out data/factors/latest.md。')));
   const detail = h('div', { class: 'c5 stack' }), list = [...f.factors].sort((a, b) => Math.abs(b.ic_mean) - Math.abs(a.ic_mean));
   const show = x => detail.replaceChildren(sheet('', x.label, x.family, h('p', { class: 'lead' }, (x.note ? x.note + '。' : '') + (x.ic_mean < 0 ? '数值越小，后一周收益越高（反转方向）。' : '数值越大，后一周收益越高。')), groups(x)),

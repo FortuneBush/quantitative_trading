@@ -1,7 +1,6 @@
 // 总览：今天和最近二十个交易日的盘面归纳。句子和序列由实时采集算好放在 /api/live 的 brief 里（见 sentiment/brief.py）。
 import { h, sheet, empty, pct, num, move, stage, countUp, chart, base, axisX, axisY, css, heatColor, md, dir, esc } from '../lib.js';
-import { distribution, themeList, newsItem, indexRow, headline, when, briefList, swing } from '../parts.js';
-import { scene, smooth, yearMood } from '../scene.js';
+import { distribution, themeList, newsItem, indexRow, headline, when, briefList, swing, yearMood } from '../parts.js';
 
 const wan = x => (x / 1e12).toFixed(2);
 const bar = (x, on = 1) => ({ value: x, itemStyle: { color: css(x >= 0 ? 'up' : 'down'), opacity: on, borderRadius: x >= 0 ? [4, 4, 0, 0] : [0, 0, 4, 4] } });
@@ -9,16 +8,18 @@ const shadow = () => ({ type: 'shadow', shadowStyle: { color: css('shade') } });
 
 export default async function (root, ctx) {
   const mood = await yearMood();
-  const now = mood?.mood.temperature.at(-1), title = h('h1'), line = h('p'), day = h('p'), row = h('div'), number = h('b');
+  const now = mood?.mood.temperature.at(-1), title = h('h1'), line = h('p'), day = h('p'), number = h('b');
+  let row = h('div', { class: 'indices' });
   const text = v => {
     const p = v?.pulse; day.textContent = p ? when(v) : mood ? `${mood.day} 收盘` : ''; title.textContent = headline(p) || (mood ? `市场情绪${stage(now)}` : '量化研究台');
-    line.textContent = p ? `${num(p.down_count)} 只下跌，${num(p.up_count)} 只上涨，两市成交 ${wan(p.amount)} 万亿` : '全市场报价还没有凑齐，稍等几分钟。'; row.replaceChildren(indexRow(v));
+    line.textContent = p ? `${num(p.down_count)} 只下跌，${num(p.up_count)} 只上涨，两市成交 ${wan(p.amount)} 万亿` : '全市场报价还没有凑齐，稍等几分钟。'; const next = indexRow(v); row.replaceWith(next); row = next;
   };
   text(ctx.live());
-  const t = mood?.mood.temperature;
-  root.append(await scene({ full: true, sky: 'dusk', main: t ? { values: smooth(t, 3), label: i => `${mood.dates[i]}\n情绪 ${Math.round(t[i])} 度，涨停 ${mood.mood.limit_up[i]} 家` } : null,
-    moon: { x: .76, y: .30 + (100 - (now ?? 50)) / 1000, r: 104, text: t ? [number, h('span', {}, `${mood.day.slice(5)} 情绪 · ${stage(now)}`)] : null } }, h('div', { class: 'say' }, day, title, line), row));
-  if (t) countUp(number, now, x => String(Math.round(x)));
+  // 页首：时间、一句话盘面、家数和成交额；右边是上一个收盘的情绪温度（一条冷到热的刻度）；下面一排指数
+  const gauge = now == null ? null : h('div', { class: 'gauge' }, h('span', {}, `市场情绪 · ${mood.day.slice(5)} 收盘`), h('p', {}, number, h('em', {}, `度 · ${stage(now)}`)),
+    h('div', { class: 'meter', title: '0 冰点 ～ 100 亢奋' }, h('i', { style: { left: Math.max(0, Math.min(100, now)) + '%' } })));
+  root.append(h('header', { class: 'head hero' }, h('div', { class: 'lede' }, day, title, line), gauge, row));
+  if (now != null) countUp(number, now, x => String(Math.round(x)));
 
   const today = h('div', { class: 'wrap', style: { paddingTop: '64px' } }), near = h('div'), feed = h('div', { class: 'wrap', style: { paddingTop: '64px' } });
   root.append(today, near, feed);
@@ -74,9 +75,9 @@ function marketChart(r) {
   return chart(300, () => ({ ...base({ grid: { top: 16 } }),
     tooltip: { ...base().tooltip, axisPointer: shadow(), formatter: p => { const i = p[0].dataIndex; return `${r.dates[i]}<br>当日 <b>${pct(r.market[i])}</b><br>这 ${n} 天累计 ${pct(r.cumulative[i])}`; } },
     xAxis: { ...axisX(r.dates, { label: { formatter: md } }), boundaryGap: true },
-    yAxis: [axisY({ axis: { scale: false }, label: { formatter: x => pct(x, 0) } }), axisY({ axis: { scale: true, splitLine: { show: false } }, label: { formatter: x => pct(x, 0), color: css('moon') } })],
+    yAxis: [axisY({ axis: { scale: false }, label: { formatter: x => pct(x, 0) } }), axisY({ axis: { scale: true, splitLine: { show: false } }, label: { formatter: x => pct(x, 0), color: css('accent') } })],
     series: [{ name: '当日', type: 'bar', barCategoryGap: '30%', data: r.market.map(x => x == null ? null : bar(x, .8)) },
-      { name: '累计', type: 'line', yAxisIndex: 1, data: r.cumulative, showSymbol: false, color: css('moon'), lineStyle: { width: 2.6 }, z: 5 }] }));
+      { name: '累计', type: 'line', yAxisIndex: 1, data: r.cumulative, showSymbol: false, color: css('accent'), lineStyle: { width: 2.6 }, z: 5 }] }));
 }
 function moodChart(m) {
   return chart(300, () => ({ ...base({ grid: { top: 26, right: 44 } }),
@@ -86,11 +87,11 @@ function moodChart(m) {
       label: { show: innerWidth >= 700, position: 'top', color: css('ink-2'), fontSize: 12.5, formatter: p => Math.round(p.value) },
       markLine: { silent: true, symbol: 'none', lineStyle: { color: css('ink-3'), type: 'dashed', width: 1, opacity: .5 }, label: { position: 'end', color: css('ink-3'), fontSize: 13, formatter: p => p.value === 80 ? '亢奋' : '冰点' }, data: [{ yAxis: 80 }, { yAxis: 20 }] } }] }));
 }
-// 成交额：库里的二十天；今天已经收盘而库里还没有时，把今天的实时数接在最后（月色）
+// 成交额：库里的二十天；今天已经收盘而库里还没有时，把今天的实时数接在最后（主色）
 function amountChart(m, b, v) {
   const dates = [...m.dates], values = m.amount.map(x => ({ value: x, itemStyle: { color: css('mid'), opacity: .75, borderRadius: [4, 4, 0, 0] } }));
   const live = v?.pulse?.amount, closed = b.quote_time.slice(11, 16) >= '15:00';
-  if (live && closed && b.day > dates.at(-1)) { dates.push(b.day); values.push({ value: live, itemStyle: { color: css('moon'), borderRadius: [4, 4, 0, 0] } }); }
+  if (live && closed && b.day > dates.at(-1)) { dates.push(b.day); values.push({ value: live, itemStyle: { color: css('accent'), borderRadius: [4, 4, 0, 0] } }); }
   const known = m.amount.filter(Boolean), mean = known.reduce((s, x) => s + x, 0) / Math.max(1, known.length);
   return chart(300, () => ({ ...base({ grid: { top: 16, right: 40 } }),
     tooltip: { ...base().tooltip, axisPointer: shadow(), formatter: p => `${p[0].name}<br><b>${wan(p[0].value)} 万亿</b>${p[0].name > m.dates.at(-1) ? '（实时采集，全部沪深股票）' : ''}<br>是这段日均的 ${Math.round(p[0].value / mean * 100)}%` },

@@ -3,14 +3,13 @@
 // 数据和"大盘"页是同一份 /api/atlas（见 sentiment/atlas.py 里的 stocks）。
 // 星空是自己在画布上画的：五千多颗星交给图表库，重画一帧要 0.1 秒，换视角时没法让每颗星滑到新位置。
 import { h, get, sheet, empty, pct, num, stats, segmented, css, rgb, dir, move, md, fresh } from '../lib.js';
-import { yi, quoteDay } from '../parts.js';
-import { masthead, smooth } from '../scene.js';
+import { yi, quoteDay, pageHead } from '../parts.js';
 
 const VIEWS = [['industry', '行业'], ['cap', '流通市值', '市值'], ['amount', '成交额', '成交'], ['turn', '换手率', '换手'], ['ret20', '近 20 日', '20 日']];      // 第三项是手机上的短名
 const KIND = { board: 'board', size: 'size', industry: 'l1' };          // 可以点亮的分组：groups 里的名字 -> stocks 里的列
 const EDGE = .1, FAR = .2, SQUEEZE = .25;                               // 涨跌幅超过 ±10% 的部分横向压窄，最远画到 ±20%
 const fx = x => { const m = Math.min(Math.abs(x), FAR); return Math.sign(x) * (m <= EDGE ? m : EDGE + (m - EDGE) * SQUEEZE); }, XM = fx(FAR);
-const STEP = .002, BINS = 70, LEVELS = 12;                              // 页首的山：涨跌幅每 0.2% 一格，−7% ~ +7%，更远的并到两端
+const LEVELS = 12;
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // 行内的上下位置：由代码算出的固定"随机"数（−0.5 ~ 0.5，中间密两边疏），刷新后每颗星还在原处
 const spread = code => { let x = (+String(code).slice(0, 6) || 1) * 2654435761 % 4294967296; const u = x / 4294967296; x = (x * 69069 + 1) % 4294967296; return (u + x / 4294967296) / 2 - .5; };
@@ -22,7 +21,7 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x)), ease = t => t < .5 ?
 
 export default async function (root, ctx) {
   let a = await get('/api/atlas').catch(() => null);
-  if (!a?.available) return root.append(await masthead('星图', '', { sky: 'deep', starry: 3 }), h('div', { class: 'wrap', style: { paddingTop: '40px' } }, empty('实时采集还没有算出全市场的数据。服务器上的采集进程启动几分钟后这里就有内容。')));
+  if (!a?.available) return root.append(pageHead('星图 · 散点'), h('div', { class: 'wrap', style: { paddingTop: '40px' } }, empty('实时采集还没有算出全市场的数据。服务器上的采集进程启动几分钟后这里就有内容。')));
   const small = innerWidth < 700, GLOW = small ? 7 : 9, state = { y: 'industry', lit: '', chosen: null };     // chosen：点中的那只股票的代码
   let S;                                                                // 每来一份新数据算一次
   const usable = k => k === 'ret20' ? S.range20 != null : k === 'amount' ? S.floor.amount != null : k === 'turn' ? S.floor.turn != null : true;
@@ -66,7 +65,7 @@ export default async function (root, ctx) {
   const height = () => state.y === 'industry' ? S.order.length * (small ? 17 : 21) + 54 : small ? 520 : 660;
   const canvas = h('canvas'), tip = h('div', { class: 'startip' }), g = canvas.getContext('2d');
   const map = h('div', { class: 'stars', role: 'img', 'aria-label': '全市场个股的散点图：横向是今天的涨跌幅，每个点是一只股票', style: { height: height() + 'px' } }, canvas, tip);
-  const C = Object.fromEntries(['ink', 'ink-2', 'ink-3', 'moon', 'rule', 'rule-2', 'hover', 'calm', 'ground', 'up', 'down', 'text'].map(k => [k, css(k)])), font = (px, bold) => `${bold ? '600 ' : ''}${px}px ${C.text}`;
+  const C = Object.fromEntries(['ink', 'ink-2', 'ink-3', 'accent', 'rule', 'rule-2', 'hover', 'calm', 'ground', 'up', 'down', 'text'].map(k => [k, css(k)])), font = (px, bold) => `${bold ? '600 ' : ''}${px}px ${C.text}`;
   // 颜色分档：不涨不跌是中性的灰紫，涨跌到 5% 颜色打满；大星用预先画好的光晕贴上去
   const mid = rgb(css('mid')), tones = ['up', 'down'].flatMap(k => Array.from({ length: LEVELS + 1 }, (_, t) => blend(mid, rgb(C[k]), (t / LEVELS) ** .7)));
   const sprites = tones.map(c => { const o = document.createElement('canvas'), k = o.getContext('2d'); o.width = o.height = 64; const f = k.createRadialGradient(32, 32, 0, 32, 32, 32);
@@ -102,7 +101,7 @@ export default async function (root, ctx) {
     g.textAlign = 'right';
     if (V.rows) S.order.forEach((o, k) => { const cy = T + (k + .5) / V.rows * PH, mine = look.group?.column === 'l1' && look.group.id === o.id;
       if (!small) { g.font = font(12.5); g.fillStyle = C[dir(o.pct) || 'ink-3']; g.fillText(pct(o.pct, 1), left - 12, cy); }
-      g.font = font(small ? 12.5 : 14, mine); g.fillStyle = mine ? C.moon : C['ink-2']; g.fillText(o.name, left - (small ? 10 : 66), cy); });
+      g.font = font(small ? 12.5 : 14, mine); g.fillStyle = mine ? C.accent : C['ink-2']; g.fillText(o.name, left - (small ? 10 : 66), cy); });
     else { for (const [at, text] of V.ticks) g.fillText(text, left - 10, T + at * PH); g.textAlign = 'left'; g.fillText(V.name, left, T - 18); }
     // 星：显隐靠大小（从无到有地长出来），这样同一种颜色的可以一次画完
     const dot = (i, half) => { const rr = half * on[i]; if (rr > .15) { g.moveTo(x[i] + rr, y[i]); g.arc(x[i], y[i], rr, 0, 6.2832); } };
@@ -121,10 +120,10 @@ export default async function (root, ctx) {
     g.font = font(12.5);
     for (const i of look.named) { if (!(on[i] > .9) || i === chosen) continue; const w = g.measureText(s.name[i]).width, tx = x[i] < left + PW * .8 ? x[i] + edge(i) + 4 : x[i] - edge(i) - 4 - w, rect = [tx - 3, y[i] - 9, tx + w + 3, y[i] + 9];
       if (taken.some(q => rect[0] < q[2] && rect[2] > q[0] && rect[1] < q[3] && rect[3] > q[1])) continue; taken.push(rect); write(s.name[i], tx, y[i], C.ink); }
-    // 鼠标指着的、点中的：月色的圈
-    g.globalAlpha = 1; const ring = (i, width) => { if (i == null || i < 0 || !(on[i] > .5)) return false; g.strokeStyle = C.moon; g.lineWidth = width; g.beginPath(); g.arc(x[i], y[i], Math.max(8, edge(i) + 5), 0, 6.2832); g.stroke(); return true; };
+    // 鼠标指着的、点中的：主色的圈
+    g.globalAlpha = 1; const ring = (i, width) => { if (i == null || i < 0 || !(on[i] > .5)) return false; g.strokeStyle = C.accent; g.lineWidth = width; g.beginPath(); g.arc(x[i], y[i], Math.max(8, edge(i) + 5), 0, 6.2832); g.stroke(); return true; };
     ring(hover, 1);
-    if (ring(chosen, 1.7)) { g.font = font(13.5, true); const w = g.measureText(s.name[chosen]).width, above = y[chosen] - Math.max(8, edge(chosen) + 5) - 12; write(s.name[chosen], clamp(x[chosen] - w / 2, left + 2, right - w - 2), above < T + 8 ? y[chosen] + Math.max(8, edge(chosen) + 5) + 13 : above, C.moon); }
+    if (ring(chosen, 1.7)) { g.font = font(13.5, true); const w = g.measureText(s.name[chosen]).width, above = y[chosen] - Math.max(8, edge(chosen) + 5) - 12; write(s.name[chosen], clamp(x[chosen] - w / 2, left + 2, right - w - 2), above < T + 8 ? y[chosen] + Math.max(8, edge(chosen) + 5) + 13 : above, C.accent); }
   }
   const stop = () => { cancelAnimationFrame(raf); clearTimeout(timer); raf = 0; };
   // 换视角：每颗星从现在的位置滑到新位置（各自略有先后）；新出现的原地长出来，没有数的原地消失
@@ -184,13 +183,10 @@ export default async function (root, ctx) {
       hits.replaceChildren(...found.map(i => h('li', {}, h('button', { type: 'button', onclick: () => { choose(s.symbol[i]); input.value = ''; hits.hidden = true; } }, s.name[i], h('span', { class: 'code' }, s.symbol[i]))))); hits.hidden = !found.length; },
     onkeydown: e => { if (e.key === 'Enter') hits.querySelector('button')?.click(); else if (e.key === 'Escape') { input.value = ''; hits.hidden = true; } } });
   const views = h('div'), drawViews = () => views.replaceChildren(h('label', {}, '纵向'), segmented(VIEWS.filter(([k]) => usable(k)).map(([k, name, short]) => [k, small && short ? short : name]), state.y, k => { state.y = k; redraw(true); }));
-  const controls = h('div', { class: 'controls' }, views, h('div', {}, h('label', {}, '点亮'), h('span', { class: 'pick' }, pick)), h('div', { class: 'suggest right' }, input, hits));
+  const controls = h('div', { class: 'controls' }, views, h('div', {}, h('label', {}, '点亮'), h('span', { class: 'dropdown' }, pick)), h('div', { class: 'suggest right' }, input, hits));
 
-  // ---- 页首的山：今天个股涨跌幅的分布（高度取开方，主峰很尖时两边的坡还看得见；悬停显示的是真实家数）----
-  const mountain = () => { const v = Array(BINS).fill(0), half = BINS * STEP / 2, edge = i => pct(i * STEP - half, 1); for (const x of S.s.pct) if (x != null) v[clamp(Math.floor((x + half) / STEP), 0, BINS - 1)]++;
-    return { values: smooth(v.map(Math.sqrt), 1), label: i => `${i === 0 ? edge(1) + ' 以下' : i === BINS - 1 ? edge(i) + ' 以上' : edge(i) + ' ~ ' + edge(i + 1)}\n${num(v[i])} 只` }; };
   const sub = () => { const p = S.s.pct; return `${quoteDay(a.quote_time)}，${small ? '' : `${num(S.n)} 只沪深股票各是一颗星：`}${num(p.filter(x => x > 0).length)} 只上涨，${num(p.filter(x => x < 0).length)} 只下跌`; };
-  const head = await masthead('星图 · 散点', sub(), { sky: 'deep', starry: 3, main: mountain() }, '近山是今天个股涨跌幅的分布：左边跌，右边涨');
+  const head = pageHead('星图 · 散点', sub());
 
   const scale = h('p', { class: 'scale sky' }, h('span', {}, '跌'), h('i'), h('span', {}, '涨'), h('span', { class: 'note' }, '星越大成交越多 · 四角星是涨停或跌停 · 两侧浅色带是 ±10% 以外，画得窄一些'));
   const guide = ['横向永远是今天的涨跌幅：中线右边是涨，左边是跌，越靠边涨跌越大。±10% 是主板的涨跌停，创业板和科创板可以到 ±20%，那一段画得窄一些。',
@@ -209,6 +205,6 @@ export default async function (root, ctx) {
     const next = await get('/api/atlas').catch(() => null);
     if (!next?.available || next.quote_time === seen) return;
     a = next; seen = a.quote_time; stop(); hover = -1; tip.style.opacity = 0; prep(); fill(); drawViews(); drawTop(); drawWho(); redraw(false);
-    head.change(mountain()); const say = head.querySelector('.say p'); if (say) say.textContent = sub();
+    const say = head.querySelector('p'); if (say) say.textContent = sub();
   });
 }

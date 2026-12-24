@@ -95,4 +95,4 @@ export const base = (o = {}) => ({
   tooltip: { trigger: 'axis', backgroundColor: css('sheet'), borderWidth: 0, padding: [10, 14], extraCssText: 'border-radius:10px;box-shadow:0 14px 40px #0008', textStyle: { color: css('ink'), fontSize: 14 }, axisPointer: { lineStyle: { color: css('ink-3') }, type: 'line' }, ...o.tooltip } });
 export const axisX = (data, o = {}) => ({ type: 'category', data, boundaryGap: false, axisLine: { lineStyle: { color: css('rule') } }, axisTick: { show: false }, axisLabel: { color: css('ink-3'), fontSize: 13, hideOverlap: true, ...o.label }, ...o.axis });
 export const axisY = (o = {}) => ({ type: 'value', scale: true, axisLabel: { color: css('ink-3'), fontSize: 13, ...o.label }, splitLine: { lineStyle: { color: css('rule-2') } }, ...o.axis });
-export const lineColors = () => ({ '策略': css('moon'), '模拟盘': css('moon'), '股池等权': css('blue'), '沪深300': css('rose'), '中证1000': css('cyan'), '中证全指': css('mid') });
+export const lineColors = () => ({ '策略': css('accent'), '模拟盘': css('accent'), '股池等权': css('blue'), '沪深300': css('rose'), '中证1000': css('cyan'), '中证全指': css('mid') });

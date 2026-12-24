@@ -1,11 +1,10 @@
 import { h, get, sheet, empty, pct, num, stats, segmented, table, chart, base, axisX, axisY, css, clock, move, md, stage } from '../lib.js';
-import { distribution, themeList, moodBand, indexRow, headline, when } from '../parts.js';
-import { masthead, yearMood, smooth } from '../scene.js';
+import { distribution, themeList, moodBand, indexRow, headline, when, pageHead, yearMood } from '../parts.js';
 
 export default async function (root, ctx) {
-  const mood = await yearMood(), v0 = ctx.live(), limits = mood?.mood.limit_up;
+  const mood = await yearMood(), v0 = ctx.live();
   const top = h('div', { class: 'wrap' }), board = h('div', { class: 'grid' });
-  root.append(await masthead('行情与热点', v0?.pulse ? `${when(v0)}，${headline(v0.pulse)}` : '实时盘面、题材热度和下一个交易日的关注名单', { sky: 'dawn', main: mood ? { values: smooth(limits, 2), label: i => `${mood.dates[i]}\n涨停 ${limits[i]} 家，跌停 ${mood.mood.limit_down[i]} 家` } : null }, '近山是过去一年每天的涨停家数'), top,
+  root.append(pageHead('行情与热点', v0?.pulse ? `${when(v0)}，${headline(v0.pulse)}` : '实时盘面、题材热度和下一个交易日的关注名单'), top,
     h('div', { class: 'wrap', style: { paddingTop: '64px' } }, board, mood ? sheet('', '市场情绪', `过去一年，${mood.day} 收盘 ${Math.round(mood.mood.temperature.at(-1))} 度，${stage(mood.mood.temperature.at(-1))}`, moodBand(mood)) : null));
   if (mood) root.append(h('div', { class: 'band' }, h('div', { class: 'wrap', style: { paddingBottom: 0 } }, forecast(mood))));
   let days = 1;
@@ -42,7 +41,7 @@ function intraday(rows, days) {
     yAxis: [axisY({ axis: { min: 0, max: 1, scale: false, axisLine: { show: false }, axisTick: { show: false } }, label: { formatter: v => Math.round(v * 100) + '%' } })],
     tooltip: { ...base().tooltip, formatter: p => { const r = rows[p[0].data[2]]; return `${many ? md(r.taken_at) + ' ' : ''}${clock(r.taken_at)}<br>上涨占比 <b>${pct(r.up_ratio, 0, false)}</b>，中位数 ${pct(r.median)}<br>涨停 ${r.limit_up}，跌停 ${r.limit_down}，炸板 ${r.broken}`
       + (r.amount ? `<br>成交额 ${(r.amount / 1e12).toFixed(2)} 万亿` : '') + (r.filled ? '<br>由 5 分钟线补算' : ''); } },
-    series: [{ name: '上涨占比', type: 'line', data: points, showSymbol: rows.length < 12, symbolSize: 6, color: css('moon'), lineStyle: { width: many ? 2.2 : 2.8 }, areaStyle: { color: css('moon-wash') },
+    series: [{ name: '上涨占比', type: 'line', data: points, showSymbol: rows.length < 12, symbolSize: 6, color: css('accent'), lineStyle: { width: many ? 2.2 : 2.8 }, areaStyle: { color: css('accent-wash') },
       markLine: many ? { ...line, data: dates.slice(1).map((_, i) => ({ xAxis: (i + 1) * DAY })) } : undefined }] }; });
 }
 function forecast(m) {

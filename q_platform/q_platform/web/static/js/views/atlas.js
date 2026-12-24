@@ -1,7 +1,6 @@
 // 大盘：全市场按申万行业、板块、市值分层看。数据是实时采集算好的 /api/atlas（见 sentiment/atlas.py）。
 import { h, get, sheet, empty, pct, num, stats, segmented, table, chart, base, css, mix, move, dir, md, esc } from '../lib.js';
-import { indexRow, swing, breadth, yi, quoteDay as day } from '../parts.js';
-import { masthead } from '../scene.js';
+import { indexRow, swing, breadth, yi, quoteDay as day, pageHead } from '../parts.js';
 
 const COLOR = { today: ['pct', '今日'], d5: ['ret5', '近 5 日'], d20: ['ret20', '近 20 日'] };
 const FULL = { today: [.03, .05], d5: [.07, .12], d20: [.15, .25] };          // 颜色打满的涨跌幅：[行业, 个股]
@@ -15,14 +14,13 @@ function shade(x, full) {
 
 export default async function (root, ctx) {
   let a = await get('/api/atlas').catch(() => null);
-  if (!a?.available) return root.append(await masthead('大盘', '', { sky: 'glow' }), h('div', { class: 'wrap', style: { paddingTop: '40px' } }, empty('实时采集还没有算出全市场的分类数据。服务器上的采集进程启动几分钟后这里就有内容。')));
-  const order = [...a.groups.industry].filter(g => g.pct != null).sort((x, y) => y.pct - x.pct), m0 = a.market;
+  if (!a?.available) return root.append(pageHead('大盘'), h('div', { class: 'wrap', style: { paddingTop: '40px' } }, empty('实时采集还没有算出全市场的分类数据。服务器上的采集进程启动几分钟后这里就有内容。')));
+  const m0 = a.market;
   const state = { size: 'cap', color: 'today', level: innerWidth < 700 ? 'sector' : 'stock', focus: null, relative: true };
   const asked0 = ctx.args?.length ? +ctx.args[0] : null;                 // 从总览点行业进来：#/atlas/<行业编号>
   if (asked0 != null && a.groups.industry.some(g => g.id === asked0)) state.focus = asked0;
   const top = h('div', { class: 'wrap' }), body = h('div', { class: 'wrap', style: { paddingTop: '64px' } });
-  root.append(await masthead('大盘', `${day(a.quote_time)}，按流通市值加权全市场 ${pct(m0.pct)}，${num(m0.up)} 只上涨、${num(m0.down)} 只下跌`,
-    { sky: 'glow', main: order.length > 2 ? { values: order.map(g => g.pct), peaked: true, label: i => `${order[i].name}\n${pct(order[i].pct)}，${order[i].up}/${order[i].count} 只上涨` } : null }, `近山是 ${order.length} 个申万一级行业今天的涨跌幅`), top, body);
+  root.append(pageHead('大盘', `${day(a.quote_time)}，按流通市值加权全市场 ${pct(m0.pct)}，${num(m0.up)} 只上涨、${num(m0.down)} 只下跌`), top, body);
 
   const heat = h('div'), heatMeta = h('span', { class: 'meta' }), matrix = h('div'), list = h('div'), pair = h('div', { class: 'grid' });
   const closed = () => a.quote_time.slice(11, 16) >= '15:00';
@@ -69,7 +67,7 @@ export default async function (root, ctx) {
       series: [{ type: 'treemap', data: tiles(), left: 0, right: 0, top: 0, bottom: 0, roam: false, nodeClick: false, breadcrumb: { show: false }, animationDurationUpdate: 500,
         label: { show: true, position: 'insideTopLeft', distance: 5, fontSize: 13, lineHeight: 17, overflow: 'truncate', formatter: show },
         upperLabel: { show: true, height: 27, fontSize: 14.5, fontWeight: 600, fontFamily: css('serif'), overflow: 'truncate', formatter: p => p.data.wide ? `${p.name}  ${pct(p.data.group?.[key], 1)}` : p.name },
-        itemStyle: { borderColor: css('ground'), borderWidth: 0, gapWidth: 1 }, emphasis: { itemStyle: { borderColor: css('moon'), borderWidth: 1 }, label: { fontWeight: 600 } },
+        itemStyle: { borderColor: css('ground'), borderWidth: 0, gapWidth: 1 }, emphasis: { itemStyle: { borderColor: css('accent'), borderWidth: 1 }, label: { fontWeight: 600 } },
         levels: [{ itemStyle: { borderWidth: 0, gapWidth: 7 }, upperLabel: { show: false }, color: [css('calm')], colorMappingBy: 'id' }, { itemStyle: { borderColor: css('ground'), borderWidth: 0, gapWidth: 1 } }, { itemStyle: { gapWidth: 1 } }] }] }; },
     inst => inst.on('click', p => { if (state.focus == null && p.data?.l1 != null) focus(p.data.l1); }));
   const drawHeat = () => {
@@ -109,7 +107,7 @@ export default async function (root, ctx) {
       xAxis: { type: 'category', data: r.dates, position: 'top', axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { color: css('ink-3'), fontSize: 12.5, interval: small ? i => (n - 1 - i) % 5 === 0 : i => (n - 1 - i) % 2 === 0, formatter: md } },
       yAxis: { type: 'category', data: rows.map(x => x.name), inverse: true, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: css('ink-2'), fontSize: small ? 13 : 14.5, margin: 12 } },
       visualMap: { show: false, min: -cap, max: cap, dimension: 2, inRange: { color: [css('down'), css('calm'), css('up')] } },
-      series: [{ type: 'heatmap', data: cells, itemStyle: { borderColor: css('ground'), borderWidth: small ? 1 : 2, borderRadius: 3 }, emphasis: { itemStyle: { borderColor: css('moon'), borderWidth: 1 } } }] })); };
+      series: [{ type: 'heatmap', data: cells, itemStyle: { borderColor: css('ground'), borderWidth: small ? 1 : 2, borderRadius: 3 }, emphasis: { itemStyle: { borderColor: css('accent'), borderWidth: 1 } } }] })); };
   const drawRotation = () => matrix.replaceChildren(rotation());
 
   const draw = v => {

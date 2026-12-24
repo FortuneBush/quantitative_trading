@@ -36,7 +36,7 @@ export default async function (root, ctx) {
   let a = await get('/api/atlas').catch(() => null);
   if (!a?.available) return page.append(h('h1', {}, '星图'), empty('实时采集还没有算出全市场的数据。服务器上的采集进程启动几分钟后这里就有内容。'));
   const small = innerWidth < 900, state = { scope: 'all', color: 'pct', area: 'cap', group: 'l2', focus: null, watch: false, words: '', replay: null, day: null, chosen: null };      // day：复盘条上选的那一天
-  const C = Object.fromEntries(['ink', 'ink-2', 'ink-3', 'moon', 'calm', 'ground', 'up', 'down', 'hot', 'text'].map(k => [k, css(k)])), font = (px, bold) => `${bold ? '600 ' : ''}${px}px ${C.text}`;
+  const C = Object.fromEntries(['ink', 'ink-2', 'ink-3', 'accent', 'calm', 'ground', 'up', 'down', 'hot', 'text'].map(k => [k, css(k)])), font = (px, bold) => `${bold ? '600 ' : ''}${px}px ${C.text}`;
   const ramp = to => Array.from({ length: STEPS + 1 }, (_, k) => mix(C.calm, to, (k / STEPS) ** .8)), fills = { up: ramp(C.up), down: ramp(C.down), hot: ramp(C.hot) };
   const canvas = h('canvas'), tip = h('div', { class: 'startip' }), g = canvas.getContext('2d');
   const map = h('div', { class: 'stars tiles', role: 'img', 'aria-label': '全市场个股的色块图：每块是一只股票，按行业分组，颜色是涨跌' }, canvas, tip);
@@ -89,10 +89,10 @@ export default async function (root, ctx) {
     g.textAlign = 'left';
     for (const b of L.groups) { if (!b.head) continue; const x = b.x - ox, top = b.y - oy, y = headY(b); if (x >= W || y >= H || x + b.w <= 0 || top + b.h <= 0) continue;       // 放大后行业名贴在上边不滚走
       g.save(); g.beginPath(); g.rect(x + 1, y, b.w - 2, b.head); g.clip(); if (y !== top) { g.fillStyle = C.ground; g.globalAlpha = .82; g.fillRect(x, y, b.w, b.head); g.globalAlpha = 1; }
-      g.font = font(12.5, true); g.fillStyle = b === over ? C.moon : C['ink-2']; const nw = g.measureText(b.name).width, tx = Math.max(x, 0) + 4; g.fillText(b.name, tx, y + b.head / 2 + 1);
+      g.font = font(12.5, true); g.fillStyle = b === over ? C.accent : C['ink-2']; const nw = g.measureText(b.name).width, tx = Math.max(x, 0) + 4; g.fillText(b.name, tx, y + b.head / 2 + 1);
       if (nw + 58 <= b.w) { g.font = font(12); g.fillStyle = state.color === 'turn' ? C['ink-3'] : C[dir(b.value) || 'ink-3']; g.fillText(say(b.value), tx + nw + 8, y + b.head / 2 + 1); }
       g.restore(); }
-    const frame = (i, width) => { if (i == null || i < 0 || !rect[i * 4 + 2]) return; const o = i * 4; g.strokeStyle = C.moon; g.lineWidth = width; g.strokeRect(rect[o] - ox + .5, rect[o + 1] - oy + .5, Math.max(1, rect[o + 2] - 1), Math.max(1, rect[o + 3] - 1)); };
+    const frame = (i, width) => { if (i == null || i < 0 || !rect[i * 4 + 2]) return; const o = i * 4; g.strokeStyle = C.accent; g.lineWidth = width; g.strokeRect(rect[o] - ox + .5, rect[o + 1] - oy + .5, Math.max(1, rect[o + 2] - 1), Math.max(1, rect[o + 3] - 1)); };
     if (any) for (const i of L.shown) if (S.mark[i]) frame(i, 1.2);
     frame(hover, 1.5); frame(chosen, 2.4);
   }
@@ -131,7 +131,7 @@ export default async function (root, ctx) {
   canvas.addEventListener('dblclick', e => { const i = tileAt(...where(e)); if (i >= 0) window.open(quoteUrl(S.s.symbol[i]), '_blank', 'noopener'); });
 
   // ---- 左边：范围、颜色、面积、高亮、行业、数字、选中的股票 ----
-  const pick = (options, value, change, label) => { const el = h('select', { 'aria-label': label, onchange: e => change(e.target.value) }, options); el.value = value; return h('span', { class: 'pick' }, el); };
+  const pick = (options, value, change, label) => { const el = h('select', { 'aria-label': label, onchange: e => change(e.target.value) }, options); el.value = value; return h('span', { class: 'dropdown' }, el); };
   const option = ([value, text], off) => h('option', { value, disabled: !!off }, text), field = (label, ...kids) => h('div', { class: 'field' }, h('h3', {}, label), ...kids);
   const side = h('aside', { class: 'side' }), facts = h('div', { class: 'facts2' }), who = h('div', { class: 'chosen' }), reset = h('button', { class: 'link', type: 'button', hidden: true, onclick: () => zoom(1, 0, 0) }, '还原缩放');
   const focus = f => { state.focus = f; view.k = 1; view.x = view.y = 0; canvas.style.touchAction = 'pan-y'; reset.hidden = true; drawSide(); update(); };
