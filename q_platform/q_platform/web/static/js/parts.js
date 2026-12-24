@@ -1,5 +1,5 @@
 // 多个页面共用的组成部分。
-import { h, get, pct, num, dir, css, chart, base, axisX, axisY, clock, empty, heatColor, stage } from './lib.js';
+import { h, get, pct, num, dir, css, mix, chart, base, axisX, axisY, clock, empty, heatColor, stage } from './lib.js';
 
 // 页首：一行标题、一句话
 export const pageHead = (title, sub, ...more) => h('header', { class: 'head' }, h('h1', {}, title), sub ? h('p', {}, sub) : null, ...more);
@@ -68,9 +68,9 @@ export function newsItem(n, { body = true, tags = true } = {}) {
 export const TIME_GRID = (top, bottom = 26) => ({ left: 52, right: 14, top, bottom, containLabel: false });
 export const years = dates => axisX(dates, { label: { hideOverlap: false, formatter: d => d.slice(0, 4), interval: i => i > 0 && dates[i].slice(0, 4) !== dates[i - 1].slice(0, 4) } });
 export function curves(dates, series, colors, { height = 320, log = false, area } = {}) {
-  return chart(height, () => { const c = colors();
-    return { ...base({ grid: log ? TIME_GRID(44) : { top: 44 } }), legend: { top: 0, left: 0, icon: 'roundRect', itemWidth: 16, itemHeight: 3, textStyle: { color: css('ink-2'), fontSize: 14.5 }, itemGap: 22, inactiveColor: '#5f6f88', inactiveBorderColor: '#5f6f88', selected: { '中证1000': false, '中证全指': false } },
+  return chart(height, () => { const c = colors(), off = mix(css('ground'), css('ink-3'), .6);       // 图例里没选中的那几条：比次要文字再暗一些
+    return { ...base({ grid: log ? TIME_GRID(44) : { top: 44 } }), legend: { top: 0, left: 0, icon: 'roundRect', itemWidth: 16, itemHeight: 3, textStyle: { color: css('ink-2'), fontSize: 14.5 }, itemGap: 22, inactiveColor: off, inactiveBorderColor: off, selected: { '中证1000': false, '中证全指': false } },
       tooltip: { ...base().tooltip, order: 'valueDesc', valueFormatter: v => v == null ? '—' : pct(v - 1, 1) }, xAxis: log ? years(dates) : axisX(dates, { label: { formatter: d => d.slice(5) } }), yAxis: axisY({ axis: log ? { type: 'log', logBase: 2 } : {}, label: { formatter: v => log ? String(+v.toFixed(3)) : pct(v - 1, dates.length > 60 ? 0 : 1) } }),
-      series: Object.entries(series).map(([name, data], i) => ({ name, type: 'line', data, showSymbol: dates.length < 12, symbolSize: 6, color: c[name], lineStyle: { width: i ? 1.5 : 2.8, type: name.startsWith('中证') ? 'dashed' : 'solid' }, areaStyle: i || !log ? undefined : { origin: 'start', opacity: .3, color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: css('accent') }, { offset: 1, color: '#e2c07c00' }] } }, z: i ? 2 : 5, connectNulls: true,
-        markArea: i || !area ? undefined : { silent: true, itemStyle: { color: '#ffffff0d' }, label: { color: css('ink-2'), fontSize: 14, position: 'insideTop' }, data: [[{ name: area[1], xAxis: area[0] }, { xAxis: dates.at(-1) }]] } })) }; });
+      series: Object.entries(series).map(([name, data], i) => ({ name, type: 'line', data, showSymbol: dates.length < 12, symbolSize: 6, color: c[name], lineStyle: { width: i ? 1.5 : 2.8, type: name.startsWith('中证') ? 'dashed' : 'solid' }, areaStyle: i || !log ? undefined : { origin: 'start', opacity: .3, color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: css('accent') }, { offset: 1, color: css('accent') + '00' }] } }, z: i ? 2 : 5, connectNulls: true,
+        markArea: i || !area ? undefined : { silent: true, itemStyle: { color: css('shade') }, label: { color: css('ink-2'), fontSize: 14, position: 'insideTop' }, data: [[{ name: area[1], xAxis: area[0] }, { xAxis: dates.at(-1) }]] } })) }; });
 }
