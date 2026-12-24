@@ -165,7 +165,7 @@ export default async function (root, ctx) {
     h('p', {}, h('button', { class: 'link', type: 'button', onclick: () => focus({ level: 'l2', id: s.l2[i] }) }, '只看这个行业'), h('a', { class: 'link', href: quoteUrl(s.symbol[i]), target: '_blank', rel: 'noopener noreferrer' }, '行情页 ↗'))])); };
 
   // ---- 下面：复盘的日期和时点，颜色的刻度 ----
-  const bar = h('div', { class: 'under' }), legend = h('div', { class: 'steps' });
+  const bar = h('div', { class: 'under' }), legend = h('div', { class: 'ladder' });
   const marksOf = day => R.days.find(d => d.day === day)?.marks || [];
   const show = async (day, mark, byPlay) => {                           // mark 为空：回到实时。用户自己点的会停掉正在播放的
     if (!byPlay) playing = 0; state.day = day;
@@ -178,8 +178,8 @@ export default async function (root, ctx) {
     bar.replaceChildren(h('span', { class: 'dim' }, '复盘'),
       pick(days.map(d => option([d.day, d.day === a.day ? `今天 ${md(d.day)}` : md(d.day)])), day, d => show(d, d === a.day ? null : marksOf(d).at(-1)), '复盘哪一天'),
       h('div', { class: 'marks' }, MARKS.map(m => h('button', { type: 'button', disabled: !have.includes(m), 'aria-pressed': String(r?.day === day && r.mark === m), title: have.includes(m) ? '' : '这个时点没有记录', onclick: () => show(day, m) }, m)),
-        h('button', { type: 'button', class: 'now', 'aria-pressed': String(!r), onclick: () => show(a.day, null) }, '实时'),
-        have.length > 1 ? h('button', { type: 'button', class: 'now', onclick: () => playing ? (playing = 0, drawBar()) : play() }, playing ? '■ 停' : '▶ 播放') : ''),
+        h('button', { type: 'button', class: 'live', 'aria-pressed': String(!r), onclick: () => show(a.day, null) }, '实时'),
+        have.length > 1 ? h('button', { type: 'button', class: 'live', onclick: () => playing ? (playing = 0, drawBar()) : play() }, playing ? '■ 停' : '▶ 播放') : ''),
       h('span', { class: 'dim hint' }, '滚轮缩放 · 拖动平移 · 点行业名只看这个行业 · 双击色块打开行情页'), legend); };
 
   // ---- 页面 ----
