@@ -1,10 +1,11 @@
-"""命令行：python -m q_platform.sentiment news | themes | industry | report | study | fill
+"""命令行：python -m q_platform.sentiment news | themes | industry | report | study | outlook | fill
 
     python -m q_platform.sentiment news        # 快讯、人气榜、新闻联播（可以一天跑很多次）
     python -m q_platform.sentiment themes      # 题材成分快照（每天一次）
     python -m q_platform.sentiment industry    # 申万行业时点归属（偶尔更新）
     python -m q_platform.sentiment report      # 验证到期预测、生成日报 data/sentiment/<日期>.md
     python -m q_platform.sentiment study       # 历史检验
+    python -m q_platform.sentiment outlook     # 明日参考：重算 2010 年以来每天的情绪各项（mood_days），并把相似日规则的历史成绩单重跑一遍
     python -m q_platform.sentiment fill        # 用 5 分钟线补算最近几天缺失的盘中走势（采集程序会自动补，一般不用手动跑）
 """
 
@@ -16,7 +17,8 @@ import logging
 import sys
 from pathlib import Path
 
-from q_platform.sentiment import daily, industry, store, study
+from q_platform.sentiment import daily, industry, outlook, store, study
+from q_platform.sentiment import mood as moods
 from q_platform.universe.pool import PoolData
 
 
@@ -30,6 +32,7 @@ def main(argv=None) -> int:
     for name, text in (("news", "快讯、人气榜、新闻联播"), ("themes", "题材成分快照"), ("industry", "申万行业时点归属"), ("report", "日报")):
         sub.add_parser(name, help=text)
     sub.add_parser("study", help="历史检验").add_argument("--save-model", action="store_true")
+    sub.add_parser("outlook", help="明日参考：重算历史情绪并重跑相似日规则的成绩单")
     watch = sub.add_parser("live", help="常驻采集快讯、公告和盘面（用 scripts/live.sh 启停）")
     watch.add_argument("--once", action="store_true", help="只跑一轮")
     fill = sub.add_parser("fill", help="用 5 分钟线补算最近几天缺失的盘中走势")
@@ -87,9 +90,24 @@ def main(argv=None) -> int:
                 (out / "study.md").write_text(text, encoding="utf-8")
                 print(text)
                 return 0
+            if args.command == "outlook":
+                panel = moods.load_panel(data)
+                flags = moods.limit_flags(panel)
+                mood = moods.mood(panel, flags)
+                mood["intraday"] = moods.day_moves(panel, flags)
+                saved, settled, report = outlook.save_mood(conn, mood), outlook.settle(conn), outlook.study(mood)
+                (out / "outlook_study.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                print("情绪历史 {} 天（到 {}），对上 {} 条判断的答案".format(saved, report["as_of"], settled))
+                for r in report["rows"]:
+                    print("{segment}  {label}  {days} 天  次日中位数 {mean}  上涨的日子 {up}  t {t}  开盘到收盘 {open_mean}  t {open_t}".format(
+                        **dict(r, mean=outlook.signed(r["mean"]), up="—" if r["up"] is None else "{:.0%}".format(r["up"]), t="—" if r["t"] is None else "{:.2f}".format(r["t"]),
+                               open_mean=outlook.signed(r["open_mean"]), open_t="—" if r["open_t"] is None else "{:.2f}".format(r["open_t"]))))
+                return 0
             store.reclassify(conn, industry.all_names(conn))
             checked = daily.verify(data, conn)
             result = daily.analyse(data, conn)
+            outlook.save_mood(conn, result["mood"], tail=60)             # 明日参考用的情绪历史：每晚补上最近的日子，再给到期的判断对答案
+            outlook.settle(conn)
             added = daily.freeze(conn, result)
             text = daily.render(result, conn)
             path = out / (result["day"] + ".md")

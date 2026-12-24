@@ -70,9 +70,24 @@ def mood(panel: Panel, flags: Dict[str, np.ndarray]) -> pd.DataFrame:
         "turnover": (amount / amount.shift(1).rolling(20, min_periods=10).mean()).to_numpy(),
         "amount": amount.to_numpy(),
     }, index=panel.dates)
-    parts = pd.DataFrame({k: trailing_percentile(out[k] * sign) for k, sign in COMPONENTS.items()})
-    out["temperature"] = parts.mean(axis=1).where(parts.notna().sum(axis=1) >= 6)
+    out["temperature"] = temperature(out)
     return out
+
+
+def temperature(frame: pd.DataFrame) -> pd.Series:
+    """情绪温度：各项在过去 WINDOW 个交易日里的分位取平均，至少要有 6 项。frame 每行一天，含 COMPONENTS 里的各列。"""
+
+    parts = pd.DataFrame({k: trailing_percentile(frame[k] * sign) for k, sign in COMPONENTS.items()})
+    return parts.mean(axis=1).where(parts.notna().sum(axis=1) >= 6)
+
+
+def day_moves(panel: Panel, flags: Dict[str, np.ndarray]) -> pd.Series:
+    """每天"开盘到收盘"的个股涨跌幅中位数（同一批样本）：看当天的涨跌有多少是开盘之后走出来的。"""
+
+    v = panel.values
+    with np.errstate(invalid="ignore", divide="ignore"):
+        move = np.where(flags["ok"] & (v["open"] > 0), v["close"] / v["open"] - 1, np.nan)
+        return pd.Series(np.nanmedian(move, axis=1), index=panel.dates)
 
 
 def stage(temperature: float) -> str:

@@ -96,6 +96,7 @@ def analyse(data: PoolData, conn: sqlite3.Connection, day: Optional[str] = None)
         raise SentimentError("{} 没有行情".format(day))
     flags = moods.limit_flags(panel)
     mood = moods.mood(panel, flags)
+    mood["intraday"] = moods.day_moves(panel, flags)                 # 明日参考对答案时用（见 outlook.py）
     weights = np.array(model.load())
     temperature = mood["temperature"].to_numpy()
     names = dict(data.conn.execute("SELECT symbol, name FROM raw.instruments").fetchall())

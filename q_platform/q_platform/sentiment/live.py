@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from q_platform.sentiment import atlas, brief, daily, groups, replay, store
+from q_platform.sentiment import atlas, brief, daily, groups, outlook, replay, store
 from q_platform.sentiment import mood as moods
 from q_platform.sentiment.tagging import KEY_LEVEL, Tagger, heating
 from q_platform.universe.pool import PoolData
@@ -317,6 +317,7 @@ class Board:
             panel = moods.load_panel(data, calendar[calendar.index(data.last_date) - 330])
             flags = moods.limit_flags(panel)
             mood = moods.mood(panel, flags)
+            mood["intraday"] = moods.day_moves(panel, flags)
             self.calendar, self.last_date = calendar, data.last_date
             self.names = {s: n for s, n in data.conn.execute(
                 "SELECT symbol, name FROM raw.instruments WHERE asset_type = 'stock' AND COALESCE(source, '') != 'baostock_delisted'") if s[0] in "036"}
@@ -339,6 +340,15 @@ class Board:
                 self.atlas = None
         self.temperature = float(mood["temperature"].iloc[-1])
         self.streak = dict(zip(panel.symbols, flags["streak"][-1]))
+        self.amount20 = float(mood["amount"].tail(20).mean())
+        self.mood_days: Optional[pd.DataFrame] = None                 # 明日参考用的情绪历史（2010 年以来），顺手补上最近的日子、给到期的判断对答案
+        self.study: Optional[Dict[str, Any]] = None
+        try:
+            outlook.save_mood(conn, mood, tail=60)
+            outlook.settle(conn)
+            self.mood_days, self.study = outlook.load_mood(conn), outlook.load_study(Path(clean).with_name("sentiment"))
+        except Exception:  # noqa: BLE001
+            LOG.exception("明日参考的历史数据加载失败")
         _, members, names = store.members_on(conn, store.now().strftime("%Y-%m-%d"))
         matrix, keys = groups.member_matrix(members, panel.symbols)
         keep = [i for i in range(len(keys)) if 8 <= (matrix[i] & flags["ok"][-1]).sum() <= 400]
@@ -348,6 +358,26 @@ class Board:
         self.moves = ret - np.nanmean(ret, axis=1, keepdims=True)
         self.tagger = Tagger(self.names, self.themes)
         self.day = store.now().date()
+
+    def today(self, q: pd.DataFrame) -> Dict[str, float]:
+        """今天各项情绪数的估算（清洗库里还没有今天时用）。样本按简称剔除 ST 和新股，和库里的口径略有出入。"""
+
+        plain = q[~q["name"].str.contains(atlas.SPECIAL, regex=True)]
+        up = (plain["price"] >= plain["up"] - 0.0051).to_numpy()
+        broken = ~up & (plain["high"] >= plain["up"] - 0.0051).to_numpy()
+        streak = pd.Series(self.streak, dtype="float64").reindex(plain.index).fillna(0).to_numpy()
+        pct = plain["pct"].to_numpy(dtype="float64")
+        prior = pct[(streak > 0) & np.isfinite(pct)]                  # 昨天涨停的那些股票今天的涨跌
+        opened = plain["open"].to_numpy(dtype="float64")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            moved = (plain["price"].to_numpy(dtype="float64") / opened - 1)[opened > 0]
+        ups, breaks, amount = int(up.sum()), int(broken.sum()), float(q["amount"].sum())
+        return {"up_ratio": float((pct > 0).mean()), "median_ret": float(np.nanmedian(pct)), "limit_up": float(ups),
+                "limit_down": float((plain["price"] <= plain["down"] + 0.0051).sum()), "broken": float(breaks),
+                "seal_rate": ups / (ups + breaks) if ups + breaks else float("nan"), "height": float((streak[up] + 1).max()) if ups else 0.0,
+                "chain": float(((streak[up] + 1) >= 2).sum()), "premium": float(prior.mean()) if len(prior) >= 3 else float("nan"),
+                "turnover": amount / self.amount20 if self.amount20 > 0 else float("nan"), "amount": amount, "temperature": float("nan"),
+                "intraday": float(np.nanmedian(moved)) if len(moved) else float("nan")}
 
     def hot(self, q: pd.DataFrame, count: int = 12) -> List[Dict[str, Any]]:
         """实时题材：成分平均涨幅排序，同一主线合并。"""
@@ -476,6 +506,8 @@ class Live:
         self.atlas_key: Optional[Tuple[str, str]] = None
         self.atlas_view: Optional[Dict[str, Any]] = None              # 最近一次的全市场汇总（不含个股），总览页的归纳用
         self.replay_board: Any = None                                 # 已经补过历史收盘的那一版日终数据
+        self.outlook_key: Any = None
+        self.outlook_view: Optional[Dict[str, Any]] = None            # 明日参考：最近一次算出来的判断
         self.fill_tries: Dict[str, int] = {}
 
     def _run(self, name: str, label: str, job: Callable[[], Any]) -> None:
@@ -515,6 +547,7 @@ class Live:
         self.out.mkdir(parents=True, exist_ok=True)
         self.feed.save(self.out / "quotes.json")
         self._atlas(q)
+        self._outlook(q)
         if trading:
             with self.conn:
                 self.conn.execute("INSERT OR REPLACE INTO pulse VALUES (?,?,?,?,?,?,?)", (store.stamp(),) + tuple(
@@ -539,6 +572,31 @@ class Live:
             LOG.exception("大盘全景计算失败")
             return
         self._replay(board, snapshot)
+
+    def _outlook(self, q: pd.DataFrame) -> None:
+        """明日参考（见 outlook.py）：报价或日终数据变了才重算；收盘后的第一版记下来，留着对答案。算不出来不影响别的。"""
+
+        board = self.board
+        quote_time = str(q["time"].max())
+        key = (quote_time, len(q), getattr(board, "built", None))
+        if key == getattr(self, "outlook_key", None):
+            return
+        try:
+            day, history = quote_time[:10], getattr(board, "mood_days", None)
+            head = {"for": outlook.following(board.calendar, day), "made_on": day, "final": quote_time[11:16] >= "15:00", "quote_time": quote_time}
+            if history is None or history.empty:
+                view = dict(head, available=False, reason="还没有历史情绪数据：在服务器上运行一次 python -m q_platform.sentiment outlook")
+            else:
+                missing = [d for d in board.calendar if history.index[-1] < d < day]
+                if missing:
+                    view = dict(head, available=False, reason="清洗库停在 {}，缺 {} 的行情，今天的情绪和相似日暂时算不了".format(history.index[-1], "、".join(d[5:] for d in missing)))
+                else:
+                    view = outlook.compose(history, None if day <= history.index[-1] else board.today(q), day, head["for"], head["final"], quote_time)
+            now = store.now()
+            outlook.record(self.conn, view, store.stamp(now), now.strftime("%Y-%m-%d %H:%M") < view["for"] + " 09:15")
+            self.outlook_key, self.outlook_view = key, view
+        except Exception:  # noqa: BLE001
+            LOG.exception("明日参考计算失败")
 
     def _replay(self, board: Any, snapshot: Dict[str, Any]) -> None:
         """星图的复盘（data/live/replay/，见 replay.py）：这一版报价落在某个时点上就记下来；换了一版日终数据后补一次历史收盘。出错不影响别的。"""
@@ -649,9 +707,14 @@ class Live:
             rows.append({"symbol": s, "name": self.board.names.get(s, s), "from": origin, "price": float(q.loc[s, "price"]) if has else None,
                          "pct": float(q.loc[s, "pct"]) if has else float("nan"), "notices": [(n[4], n[2]) for n in notices if n[1] == s][:2]})
         rows.sort(key=lambda r: -abs(r["pct"]) if r["pct"] == r["pct"] else 1)
-        return {"now": now, "temperature": self.board.temperature, "pulse": self.pulse, "names": self.board.names, "news": news,
+        heat = heating(recent, before, 3, min(24.0, max(0.0, span)))
+        look = getattr(self, "outlook_view", None)
+        if look is not None:                                             # 消息面只列事实：收盘后算今天收盘以来的，盘中算上一个收盘以来的
+            since = "{} 15:00:00".format(look["made_on"] if look.get("final") else getattr(self.board, "last_date", look["made_on"]))
+            look = dict(look, news=outlook.digest(news, since, heat), record=outlook.recorded(self.conn, 40), study=getattr(self.board, "study", None))
+        return {"now": now, "temperature": self.board.temperature, "pulse": self.pulse, "names": self.board.names, "news": news, "outlook": look,
                 "quote_time": None if q is None else datetime.strptime(q["time"].max(), "%Y-%m-%d %H:%M:%S").strftime("%m-%d %H:%M"),
-                "hot": hot, "heating": heating(recent, before, 3, min(24.0, max(0.0, span))), "watch": rows,
+                "hot": hot, "heating": heat, "watch": rows,
                 "alerts": alerts(news, notices, q, self.pulse, watch, self.board.names, self.board.temperature, now), "status": dict(self.status),
                 "indices": self.feed.indices, "bins": BIN_LABELS, "coverage": self.coverage, "brief": self._brief(hot)}
 
