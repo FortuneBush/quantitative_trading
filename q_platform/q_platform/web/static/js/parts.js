@@ -8,6 +8,9 @@ export function headline(p) {
   const all = p.up_count + p.down_count + p.flat_count, say = (n, word) => { const t = n / all * 10, k = Math.round(t); return `${Math.abs(t - k) < .08 ? '' : t < k ? '近' : '超'}${'零一两三四五六七八九十'[k]}成个股${word}`; };
   return p.down_count / all >= .55 ? say(p.down_count, '下跌') : p.up_count / all >= .55 ? say(p.up_count, '上涨') : '个股涨跌互现';
 }
+// 大盘、星图共用：亿元，和 /api/atlas 里报价时间的说法
+export const yi = x => x == null ? '—' : num(x, x >= 100 ? 0 : 1) + ' 亿';
+export const quoteDay = t => `${+t.slice(5, 7)} 月 ${+t.slice(8, 10)} 日` + (t.slice(11, 16) >= '15:00' ? '收盘' : ` ${t.slice(11, 16)} 盘中`);
 export const when = v => { const t = v.quote_time || ''; return !t ? '' : `${+t.slice(0, 2)} 月 ${+t.slice(3, 5)} 日` + (t.slice(6) >= '15:00' ? '收盘' : ` ${t.slice(6)} 盘中`); };
 // 每根柱是一只持仓，从涨到跌排开，悬停看名字
 export function ripple(positions) {

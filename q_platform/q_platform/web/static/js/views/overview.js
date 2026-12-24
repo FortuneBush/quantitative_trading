@@ -1,5 +1,5 @@
 // 总览：今天和最近二十个交易日的盘面归纳。句子和序列由实时采集算好放在 /api/live 的 brief 里（见 sentiment/brief.py）。
-import { h, sheet, empty, pct, num, move, stage, countUp, chart, base, axisX, axisY, css, heatColor, md, dir } from '../lib.js';
+import { h, sheet, empty, pct, num, move, stage, countUp, chart, base, axisX, axisY, css, heatColor, md, dir, esc } from '../lib.js';
 import { distribution, themeList, newsItem, indexRow, headline, when, briefList, swing } from '../parts.js';
 import { scene, smooth, yearMood } from '../scene.js';
 
@@ -50,7 +50,7 @@ function industries(list) {
     return h('ul', { class: 'groups' }, rows.map(x => x ? h('li', {}, h('a', { href: '#/atlas/' + x.id }, h('b', {}, x.name), h('span', { class: 'sub' }, `${x.up}/${x.count} 只上涨`)), swing(x.pct, top), h('div', { class: 'r ' + dir(x.pct) }, pct(x.pct)))
       : h('li', { style: { padding: '6px 0' } }, h('span', { class: 'sub' }, `中间 ${list.length - 10} 个行业略`)))); }
   return chart(330, () => ({ ...base({ grid: { left: 0, right: 0, top: 26, bottom: 0, containLabel: true } }),
-    tooltip: { ...base().tooltip, axisPointer: shadow(), formatter: p => { const x = list[p[0].dataIndex]; return `<b>${x.name}</b>　${pct(x.pct)}<br>${x.count} 只里 ${x.up} 只上涨<br>点一下看成分股`; } },
+    tooltip: { ...base().tooltip, axisPointer: shadow(), formatter: p => { const x = list[p[0].dataIndex]; return `<b>${esc(x.name)}</b>　${pct(x.pct)}<br>${x.count} 只里 ${x.up} 只上涨<br>点一下看成分股`; } },
     xAxis: { ...axisX(list.map(x => x.name), { label: { interval: 0, fontSize: 13.5, lineHeight: 16, color: css('ink-2'), formatter: s => [...s].join('\n') } }), boundaryGap: true, axisLine: { show: false, onZero: false } },
     yAxis: { type: 'value', show: false },
     series: [{ type: 'bar', barCategoryGap: '24%', cursor: 'pointer', data: list.map(x => ({ ...bar(x.pct), label: { position: x.pct >= 0 ? 'top' : 'bottom' } })),

@@ -1,13 +1,11 @@
 // 大盘：全市场按申万行业、板块、市值分层看。数据是实时采集算好的 /api/atlas（见 sentiment/atlas.py）。
-import { h, get, sheet, empty, pct, num, stats, segmented, table, chart, base, css, mix, move, dir, md } from '../lib.js';
-import { indexRow, swing, breadth } from '../parts.js';
+import { h, get, sheet, empty, pct, num, stats, segmented, table, chart, base, css, mix, move, dir, md, esc } from '../lib.js';
+import { indexRow, swing, breadth, yi, quoteDay as day } from '../parts.js';
 import { masthead } from '../scene.js';
 
 const COLOR = { today: ['pct', '今日'], d5: ['ret5', '近 5 日'], d20: ['ret20', '近 20 日'] };
 const FULL = { today: [.03, .05], d5: [.07, .12], d20: [.15, .25] };          // 颜色打满的涨跌幅：[行业, 个股]
 const SIZE = { cap: '流通市值', amount: '成交额' };
-const yi = x => x == null ? '—' : num(x, x >= 100 ? 0 : 1) + ' 亿';
-const day = t => `${+t.slice(5, 7)} 月 ${+t.slice(8, 10)} 日` + (t.slice(11, 16) >= '15:00' ? '收盘' : ` ${t.slice(11, 16)} 盘中`);
 // 涨跌幅 -> 色块和字的颜色：不涨不跌是暗色，越接近上限越亮；亮色块上用深色字
 function shade(x, full) {
   if (x == null) return [css('calm'), css('ink-3')];
@@ -60,10 +58,10 @@ export default async function (root, ctx) {
     return a.groups.industry.map(g => { const rows = mine(g.id), big = rows.filter(i => sizeOf(i) >= floor); return group(g, [...big.map(leaf), ...rest(rows.slice(big.length), g.id)], g.id); }).filter(g => g.children.length);
   };
   const tip = p => { const d = p.data, s = a.stocks, line = (x, y, z) => `今日 <b>${pct(x)}</b>　5 日 ${pct(y, 1)}　20 日 ${pct(z, 1)}`;
-    if (d.stock != null) { const i = d.stock; return `<b>${s.name[i]}</b> ${s.symbol[i]}　${a.l2[s.l2[i]]}<br>${line(s.pct[i], s.ret5[i], s.ret20[i])}<br>流通市值 ${yi(s.cap[i])}　成交额 ${yi(s.amount[i])}`; }
-    if (d.rest) return `<b>${a.l1[d.l1]}</b> 里较小的 ${d.rest} 只<br>${COLOR[state.color][1]} ${pct(d.shown)}（流通市值加权）<br>点开看全部成分股`;
+    if (d.stock != null) { const i = d.stock; return `<b>${esc(s.name[i])}</b> ${esc(s.symbol[i])}　${esc(a.l2[s.l2[i]])}<br>${line(s.pct[i], s.ret5[i], s.ret20[i])}<br>流通市值 ${yi(s.cap[i])}　成交额 ${yi(s.amount[i])}`; }
+    if (d.rest) return `<b>${esc(a.l1[d.l1])}</b> 里较小的 ${d.rest} 只<br>${COLOR[state.color][1]} ${pct(d.shown)}（流通市值加权）<br>点开看全部成分股`;
     const g = d.group; if (!g) return '';
-    return `<b>${g.name}</b>　${g.count} 只<br>${line(g.pct, g.ret5, g.ret20)}<br>上涨 ${g.up} 只，下跌 ${g.down} 只${g.limit_up ? `，涨停 ${g.limit_up}` : ''}${g.limit_down ? `，跌停 ${g.limit_down}` : ''}<br>流通市值 ${yi(g.cap / 1e8)}　成交额 ${yi(g.amount / 1e8)}<br>领涨 ${g.leaders.slice(0, 2).map(l => `${l[1]} ${pct(l[2], 1)}`).join('、')}`; };
+    return `<b>${esc(g.name)}</b>　${g.count} 只<br>${line(g.pct, g.ret5, g.ret20)}<br>上涨 ${g.up} 只，下跌 ${g.down} 只${g.limit_up ? `，涨停 ${g.limit_up}` : ''}${g.limit_down ? `，跌停 ${g.limit_down}` : ''}<br>流通市值 ${yi(g.cap / 1e8)}　成交额 ${yi(g.amount / 1e8)}<br>领涨 ${g.leaders.slice(0, 2).map(l => `${esc(l[1])} ${pct(l[2], 1)}`).join('、')}`; };
   // 分组小到画不下成分时，ECharts 把整组画成一块：让它用中性色（levels[0].color），不要落到默认的彩色色板上。
   // 不能给分组节点单独设 itemStyle.color——那样这一组的文字会全部不显示。
   const map = chart(HEIGHT, () => { const key = COLOR[state.color][0], show = p => { const d = p.data, x = d.stock != null ? a.stocks[key][d.stock] : d.rest ? d.shown : d.group?.[key]; return d.label?.lines === 1 ? p.name : `${p.name}\n${pct(x, Math.abs(x) >= .1 ? 1 : 2)}`; };
@@ -85,7 +83,7 @@ export default async function (root, ctx) {
       state.focus == null ? h('div', {}, h('label', {}, '层级'), segmented([['stock', '个股'], ['sector', '行业']], state.level, k => { state.level = k; redraw(); })) : null,
       h('div', {}, h('label', {}, '面积'), segmented(Object.entries(SIZE), state.size, k => { state.size = k; redraw(); })),
       h('div', {}, h('label', {}, '颜色'), segmented(colors.map(k => [k, COLOR[k][1]]), state.color, k => { state.color = k; redraw(); }))), map, scale,
-      a.gap_days.length ? h('p', { class: 'notice' }, `清洗库停在 ${a.base_day}，${a.gap_days.map(md).join('、')} 的行情还没入库：近 5 日、近 20 日暂时算不了，流通市值按 ${md(a.base_day)} 收盘估算。数据更新后自动恢复。`) : null);
+      a.gap_days.length ? h('p', { class: 'notice' }, `清洗库停在 ${a.base_day}，${a.gap_days.map(md).join('、')} 的行情还没入库：近 5 日、近 20 日暂时算不了，流通市值按 ${md(a.base_day)} 收盘估算。数据更新后自动恢复。`) : '');
     note(); if (map.chart.inst) map.chart.draw();
   };
   const focus = id => { state.focus = id; drawHeat(); if (id != null) heat.closest('section').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
@@ -107,7 +105,7 @@ export default async function (root, ctx) {
     const rows = r.rows.map(x => ({ name: x.name, raw: x.values, shown: x.values.map((v, i) => v == null || r.market[i] == null ? null : state.relative ? v - r.market[i] : v) })).sort((x, y) => sum(y.shown) - sum(x.shown));
     const cap = state.relative ? .025 : .035, cells = rows.flatMap((x, y) => x.shown.map((v, i) => v == null ? null : [i, y, Math.max(-cap, Math.min(cap, v)), v, x.raw[i]]).filter(Boolean));
     return chart(rows.length * (small ? 21 : 24) + 34, () => ({ ...base({ grid: { left: 0, right: small ? 16 : 6, top: 30, bottom: 0, containLabel: true } }),
-      tooltip: { ...base().tooltip, trigger: 'item', confine: true, formatter: p => `<b>${rows[p.data[1]].name}</b>　${r.dates[p.data[0]]}<br>涨跌 ${pct(p.data[4])}，大盘 ${pct(r.market[p.data[0]])}<br>相对大盘 <b>${pct(p.data[4] - r.market[p.data[0]])}</b>` },
+      tooltip: { ...base().tooltip, trigger: 'item', confine: true, formatter: p => `<b>${esc(rows[p.data[1]].name)}</b>　${esc(r.dates[p.data[0]])}<br>涨跌 ${pct(p.data[4])}，大盘 ${pct(r.market[p.data[0]])}<br>相对大盘 <b>${pct(p.data[4] - r.market[p.data[0]])}</b>` },
       xAxis: { type: 'category', data: r.dates, position: 'top', axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { color: css('ink-3'), fontSize: 12.5, interval: small ? i => (n - 1 - i) % 5 === 0 : i => (n - 1 - i) % 2 === 0, formatter: md } },
       yAxis: { type: 'category', data: rows.map(x => x.name), inverse: true, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: css('ink-2'), fontSize: small ? 13 : 14.5, margin: 12 } },
       visualMap: { show: false, min: -cap, max: cap, dimension: 2, inRange: { color: [css('down'), css('calm'), css('up')] } },

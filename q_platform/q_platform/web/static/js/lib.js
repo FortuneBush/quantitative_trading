@@ -23,6 +23,8 @@ export const md = s => s ? s.slice(5, 10) : '—';
 export const clock = s => s ? s.slice(11, 16) : '—';
 export const stage = t => t < 20 ? '冰点' : t < 40 ? '低迷' : t < 60 ? '平稳' : t < 80 ? '活跃' : '亢奋';
 export const stock = s => h('span', {}, s.name, h('span', { class: 'code' }, s.symbol));
+// 图表提示框的内容是按 HTML 写进去的：凡是来自后端或外部的文字（股票名、行业名）都先过这一道
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 // ---- 取数 ----
 export async function get(path) {
