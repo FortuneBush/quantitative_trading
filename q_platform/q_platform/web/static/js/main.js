@@ -1,7 +1,7 @@
 import { h, get, pct, num, dir, clock, sweepCharts, fresh } from './lib.js';
 import overview from './views/overview.js';
 import atlas from './views/atlas.js';
-import stars from './views/stars.js';
+import stars from './views/starmap.js';
 import market from './views/market.js';
 import news from './views/news.js';
 import paper from './views/paper.js';

@@ -1,4 +1,4 @@
-// 星图：全市场每只股票是一颗星。横向永远是今天的涨跌幅（左跌右涨），纵向可以换成行业、流通市值、成交额、换手率、近 20 日涨跌；
+// 星图的散点版（#/stars/scatter，从色块星图 starmap.js 进来）：全市场每只股票是一颗星。横向永远是今天的涨跌幅（左跌右涨），纵向可以换成行业、流通市值、成交额、换手率、近 20 日涨跌；
 // 星的大小是成交额（纵向已经是成交额时换成流通市值），颜色越浓涨跌越大，四角星是涨停或跌停。
 // 数据和"大盘"页是同一份 /api/atlas（见 sentiment/atlas.py 里的 stocks）。
 // 星空是自己在画布上画的：五千多颗星交给图表库，重画一帧要 0.1 秒，换视角时没法让每颗星滑到新位置。
@@ -190,7 +190,7 @@ export default async function (root, ctx) {
   const mountain = () => { const v = Array(BINS).fill(0), half = BINS * STEP / 2, edge = i => pct(i * STEP - half, 1); for (const x of S.s.pct) if (x != null) v[clamp(Math.floor((x + half) / STEP), 0, BINS - 1)]++;
     return { values: smooth(v.map(Math.sqrt), 1), label: i => `${i === 0 ? edge(1) + ' 以下' : i === BINS - 1 ? edge(i) + ' 以上' : edge(i) + ' ~ ' + edge(i + 1)}\n${num(v[i])} 只` }; };
   const sub = () => { const p = S.s.pct; return `${quoteDay(a.quote_time)}，${small ? '' : `${num(S.n)} 只沪深股票各是一颗星：`}${num(p.filter(x => x > 0).length)} 只上涨，${num(p.filter(x => x < 0).length)} 只下跌`; };
-  const head = await masthead('星图', sub(), { sky: 'deep', starry: 3, main: mountain() }, '近山是今天个股涨跌幅的分布：左边跌，右边涨');
+  const head = await masthead('星图 · 散点', sub(), { sky: 'deep', starry: 3, main: mountain() }, '近山是今天个股涨跌幅的分布：左边跌，右边涨');
 
   const scale = h('p', { class: 'scale sky' }, h('span', {}, '跌'), h('i'), h('span', {}, '涨'), h('span', { class: 'note' }, '星越大成交越多 · 四角星是涨停或跌停 · 两侧浅色带是 ±10% 以外，画得窄一些'));
   const guide = ['横向永远是今天的涨跌幅：中线右边是涨，左边是跌，越靠边涨跌越大。±10% 是主板的涨跌停，创业板和科创板可以到 ±20%，那一段画得窄一些。',
@@ -199,7 +199,7 @@ export default async function (root, ctx) {
     '流通市值、成交额、换手率：看涨跌和大小、活跃程度有没有关系。比如星云往右上斜，就是大市值的比小市值的强。',
     '近 20 日：纵向是近 20 个交易日的累计涨跌，四个角分别是近期强今天还涨、近期强今天回落、近期弱今天反弹、近期弱今天还跌，角上写着各有多少只。',
     '点亮：选一个板块、市值分层或行业，这一组的星保持原色，其余的变暗，上面那行数字也换成这一组的。'];
-  const body = h('div', { class: 'wrap', style: { paddingTop: '64px' } }, sheet('', '今天的星空', meta, controls, map, who, scale, notice), sheet('', '怎么看', null, h('ul', { class: 'rules' }, guide.map(t => h('li', {}, t)))));
+  const body = h('div', { class: 'wrap', style: { paddingTop: '64px' } }, sheet('', '今天的星空', [meta, h('a', { class: 'link right', href: '#/stars' }, '‹ 回到色块星图')], controls, map, who, scale, notice), sheet('', '怎么看', null, h('ul', { class: 'rules' }, guide.map(t => h('li', {}, t)))));
   root.append(head, top, body);
   fill(); drawViews(); drawTop(); drawWho();
 

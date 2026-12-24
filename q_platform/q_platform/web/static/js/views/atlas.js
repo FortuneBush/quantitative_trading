@@ -116,7 +116,7 @@ export default async function (root, ctx) {
     drawTop(v); drawHeat(); drawRotation(); list.replaceChildren(industries());
     pair.replaceChildren(sheet('c6', '按板块', '流通市值加权涨跌幅', groups(a.groups.board)), sheet('c6', '按市值', '按上一交易日流通市值排名分层', groups(a.groups.size)));
   };
-  body.append(sheet('', '热力图', heatMeta, heat), pair,
+  body.append(sheet('', '热力图', [heatMeta, h('a', { class: 'link right', href: '#/stars' }, '整屏看、能复盘：星图 ›')], heat), pair,
     sheet('', '申万行业', '点一行，在热力图里看这个行业的成分股', list),
     sheet('', '行业轮动', [`最近 ${a.rotation.dates.length} 个交易日，每格是一个行业一天的表现，按区间合计从强到弱排`, h('span', { class: 'right' }, segmented([[true, '相对大盘'], [false, '自身涨跌']], state.relative, k => { state.relative = k; drawRotation(); }))], matrix));
   draw(ctx.live());
