@@ -78,6 +78,9 @@ def make_handler(api: Api) -> type:
             if path == "/api/pulse":
                 days = parse_qs(url.query).get("days", ["1"])[0]
                 return self._answer(lambda: api.pulse(int(days))) if days in ("1", "5") else self._json({"error": "days 只能是 1 或 5"}, 400)
+            if path == "/api/replay":
+                day = parse_qs(url.query).get("day", [None])[0]
+                return self._answer(lambda: api.replay(day))
             if path == "/api/search":
                 return self._answer(lambda: api.search(parse_qs(url.query).get("q", [""])[0][:20]))
             found = re.fullmatch(r"/api/strategies/([a-z0-9_]{1,40})", path)

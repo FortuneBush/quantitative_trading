@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from q_platform.sentiment import atlas, brief, daily, groups, store
+from q_platform.sentiment import atlas, brief, daily, groups, replay, store
 from q_platform.sentiment import mood as moods
 from q_platform.sentiment.tagging import KEY_LEVEL, Tagger, heating
 from q_platform.universe.pool import PoolData
@@ -475,6 +475,7 @@ class Live:
         self.filler: Optional[subprocess.Popen] = None
         self.atlas_key: Optional[Tuple[str, str]] = None
         self.atlas_view: Optional[Dict[str, Any]] = None              # 最近一次的全市场汇总（不含个股），总览页的归纳用
+        self.replay_board: Any = None                                 # 已经补过历史收盘的那一版日终数据
         self.fill_tries: Dict[str, int] = {}
 
     def _run(self, name: str, label: str, job: Callable[[], Any]) -> None:
@@ -536,6 +537,23 @@ class Live:
             self.atlas_key, self.atlas_view = key, {k: v for k, v in snapshot.items() if k != "stocks"}
         except Exception:  # noqa: BLE001
             LOG.exception("大盘全景计算失败")
+            return
+        self._replay(board, snapshot)
+
+    def _replay(self, board: Any, snapshot: Dict[str, Any]) -> None:
+        """星图的复盘（data/live/replay/，见 replay.py）：这一版报价落在某个时点上就记下来；换了一版日终数据后补一次历史收盘。出错不影响别的。"""
+
+        folder = self.out / "replay"
+        try:
+            if getattr(self, "replay_board", None) is not board:
+                for day, symbols, pct, amount in getattr(board, "closes", lambda: [])():
+                    replay.record(folder, day, "15:00", symbols, pct, amount, source="close")
+                self.replay_board = board
+            mark, stocks = replay.mark_of(str(snapshot.get("quote_time", ""))), snapshot.get("stocks")
+            if mark and stocks:
+                replay.record(folder, snapshot["day"], mark, stocks["symbol"], stocks["pct"], stocks["amount"])
+        except Exception:  # noqa: BLE001
+            LOG.exception("复盘快照保存失败")
 
     def _brief(self, hot: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """总览页的归纳：今天和近期的盘面各几句话（见 brief.py）。还没有全市场汇总、或生成出错时为空。"""

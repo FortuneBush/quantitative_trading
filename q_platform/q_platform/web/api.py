@@ -90,6 +90,18 @@ class Api:
 
         return self._json("live", "atlas.json") or {"available": False}
 
+    def replay(self, day: Optional[str] = None) -> Dict[str, Any]:
+        """星图的复盘：不给日期时列出有哪些天、哪些时点；给日期时是那一天各时点全市场的涨跌幅和成交额（data/live/replay/）。"""
+
+        if day is None:
+            return self._json("live", "replay", "index.json") or {"days": []}
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ApiError(400, "日期格式不对")
+        body = self._json("live", "replay", day + ".json")
+        if body is None:
+            raise ApiError(404, "没有 {} 的复盘数据".format(day))
+        return body
+
     def mood(self) -> Optional[Dict[str, Any]]:
         return self._json("sentiment", "latest.json")
 
