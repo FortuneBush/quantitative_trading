@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from q_platform.sentiment import atlas, industry, live
-from q_platform.universe.pool import Panel
+from q_platform.universe.pool import Panel, UncoveredDates
 from q_platform.web.api import Api
 from q_platform.web.server import make_handler
 
@@ -87,6 +87,8 @@ def test_snapshot_before_today_reaches_the_clean_database():
     boards = {x["id"]: x["name"] for x in s["groups"]["board"]}             # 星图用：每只股票的板块、市值层、是否涨跌停
     assert [boards[i] for i in stocks["board"]] == ["沪市主板", "深市主板", "沪市主板", "创业板"]
     assert stocks["size"] == [0, 0, 0, 0] and stocks["limit"] == [0, 1, 0, 0]
+    assert s["indexes"] == [] and stocks["idx"] == [0, 0, 0, 0]             # 行情只有 21 天、没给成分名单：这几样就是没有
+    assert stocks["ret60"] == [None] * 4 and stocks["ytd"] == [None] * 4 and bank["ret60"] is None and bank["ytd"] is None
     r = s["rotation"]
     assert r["dates"] == DATES[2:] + ["2026-12-23"] and len(r["market"]) == atlas.DAYS
     assert by_name(r["rows"])["银行"]["values"][-1] == bank["pct"] and by_name(r["rows"])["银行"]["values"][0] == 0.0025
@@ -134,6 +136,41 @@ def test_missing_history_and_caps_become_nulls_not_zeros():
     json.dumps(s, allow_nan=False)
     with pytest.raises(ValueError, match="至少"):
         atlas.Atlas.from_panel(Panel(DATES[:5], SYMBOLS, {k: v[:5] for k, v in panel.values.items()}, present[:5]), caps[:5], ROWS, ONE, TWO, "2026-12-23")
+
+
+def test_longer_history_gives_sixty_days_year_to_date_index_membership_and_past_closes():
+    n = 70
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-02-27", periods=n)]                         # 跨过年初
+    close = 10 * np.cumprod(np.tile(1 + DAILY, (n, 1)), axis=0)
+    panel = Panel(days, list(SYMBOLS), {"close": close, "adj_factor": np.ones_like(close), "ret": np.tile(DAILY, (n, 1)), "amount": np.full_like(close, 1e8)}, np.ones(close.shape, bool))
+    a = atlas.Atlas.from_panel(panel, np.tile(CAPS, (N, 1)), ROWS, ONE, TWO, "2026-03-02", members={"沪深300": {"600001", "000001"}, "中证500": {"300001"}})
+    assert a.dates == days[-atlas.DAYS:] and a.prev_amount == {d: 5e8 for d in days[-N:]}                         # 轮动和成交额仍然只看最后 21 天
+    s = a.snapshot(quotes("2026-03-02", {"600001": 0.02, "600002": 0.0, "000001": 0.0, "300001": 0.0}), datetime(2026, 3, 2, 15, 1))
+    this_year = sum(d >= "2026-01-01" for d in days)
+    rows = dict(zip(s["stocks"]["symbol"], zip(s["stocks"]["ret60"], s["stocks"]["ytd"], s["stocks"]["idx"])))
+    assert s["indexes"] == ["沪深300", "中证500"]
+    assert rows["600001"] == (pytest.approx(1.01 ** 59 * 1.02 - 1, abs=1e-4), pytest.approx(1.01 ** this_year * 1.02 - 1, abs=1e-4), 1)
+    assert rows["000001"][2] == 1 and rows["300001"][2] == 2 and rows["600002"] == (0.0, 0.0, 0)
+    bank = by_name(s["groups"]["industry"])["银行"]
+    assert bank["ytd"] == pytest.approx(100 * (1.01 ** this_year * 1.02 - 1) / 400, abs=1e-4) and bank["ret60"] == pytest.approx(100 * (1.01 ** 59 * 1.02 - 1) / 400, abs=1e-4)
+    settled = a.snapshot(quotes("2026-02-27", {"600001": 0.01}), datetime(2026, 2, 27, 20, 0))                    # 今天已经在库里：不重复计入
+    assert settled["stocks"]["ytd"] == [pytest.approx(1.01 ** this_year - 1, abs=1e-4)] and settled["stocks"]["ret60"] == [pytest.approx(1.01 ** 60 - 1, abs=1e-4)]
+    closes = a.closes(3)
+    assert [c[0] for c in closes] == days[-3:] and closes[-1][1] == SYMBOLS[:5]                                   # 北交所不在里面
+    assert closes[-1][2] == [0.01, 0.0, -0.01, 0.02, 0.0] and closes[-1][3] == [1.0] * 5
+    assert len(a.closes(99)) == atlas.DAYS
+
+
+def test_latest_members_take_the_newest_list_there_is():
+    class Data:
+        def index_members(self, code, days):
+            if code == "000300" and days[0] <= "2026-12-22":
+                return {days[0]: {"600001"}}
+            if code == "000852":
+                raise sqlite3.OperationalError("no such table")
+            raise UncoveredDates("没有这一天的名单")
+
+    assert atlas.latest_members(Data(), ["2026-12-23", "2026-12-22", "2026-12-21"]) == {"沪深300": {"600001"}}
 
 
 def test_names_and_caps_are_read_from_the_databases(tmp_path):
