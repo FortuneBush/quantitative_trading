@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from q_platform.sentiment import mood as moods
+from q_platform.sentiment.tagging import KEY_LEVEL
 
 FEATURES = ("temperature", "up_ratio", "median_ret", "turnover", "premium", "limit_down", "seal_rate", "trend5")
 LABELS = {"temperature": "情绪温度", "up_ratio": "上涨占比", "median_ret": "涨跌幅中位数", "turnover": "成交额比前 20 日", "premium": "昨日涨停股今日",
@@ -261,7 +262,7 @@ def digest(news: Sequence[Dict[str, Any]], since: str, heating: Sequence[Tuple[s
     """消息面：since 之后的快讯有多少、重要的有多少、按关键词偏多偏空各几条、哪些题材被反复提到。只列事实，不参与判断。"""
 
     fresh = [n for n in news if n["time"] >= since]
-    key = [n for n in fresh if n.get("key")]
+    key = [n for n in fresh if n.get("key", n.get("importance", 0) >= KEY_LEVEL)]      # 采集进程里的快讯还没有 key 这一项，按重要度现算
     pos, neg = sum(n["tone"] > 0 for n in key), sum(n["tone"] < 0 for n in key)
     text = "{} 以来共 {} 条快讯，其中重要的 {} 条".format(since[5:16], len(fresh), len(key))
     text += "：按关键词偏多 {} 条、偏空 {} 条。".format(pos, neg) if key else "。"

@@ -8,17 +8,18 @@ const shadow = () => ({ type: 'shadow', shadowStyle: { color: css('shade') } });
 
 export default async function (root, ctx) {
   const mood = await yearMood();
-  const now = mood?.mood.temperature.at(-1), title = h('h1'), line = h('p'), day = h('p'), number = h('b');
+  const now = mood?.mood.temperature.at(-1), title = h('h1'), line = h('p'), day = h('p'), number = h('b'), next = h('a', { class: 'link', href: '#/outlook', hidden: true });
   let row = h('div', { class: 'indices' });
   const text = v => {
     const p = v?.pulse; day.textContent = p ? when(v) : mood ? `${mood.day} 收盘` : ''; title.textContent = headline(p) || (mood ? `市场情绪${stage(now)}` : '量化研究台');
-    line.textContent = p ? `${num(p.down_count)} 只下跌，${num(p.up_count)} 只上涨，两市成交 ${wan(p.amount)} 万亿` : '全市场报价还没有凑齐，稍等几分钟。'; const next = indexRow(v); row.replaceWith(next); row = next;
+    line.textContent = p ? `${num(p.down_count)} 只下跌，${num(p.up_count)} 只上涨，两市成交 ${wan(p.amount)} 万亿` : '全市场报价还没有凑齐，稍等几分钟。'; const fresh = indexRow(v); row.replaceWith(fresh); row = fresh;
+    const o = v?.outlook; next.hidden = !o?.available; if (o?.available) next.textContent = `明日参考：${o.label === '中性' ? '看不出倾向' : o.label}${o.final ? '' : '（盘中临时）'} ›`;
   };
   text(ctx.live());
   // 页首：时间、一句话盘面、家数和成交额；右边是上一个收盘的情绪温度（一条冷到热的刻度）；下面一排指数
   const gauge = now == null ? null : h('div', { class: 'gauge' }, h('span', {}, `市场情绪 · ${mood.day.slice(5)} 收盘`), h('p', {}, number, h('em', {}, `度 · ${stage(now)}`)),
     h('div', { class: 'meter', title: '0 冰点 ～ 100 亢奋' }, h('i', { style: { left: Math.max(0, Math.min(100, now)) + '%' } })));
-  root.append(h('header', { class: 'head hero' }, h('div', { class: 'lede' }, day, title, line), gauge, row));
+  root.append(h('header', { class: 'head hero' }, h('div', { class: 'lede' }, day, title, line, next), gauge, row));
   if (now != null) countUp(number, now, x => String(Math.round(x)));
 
   const today = h('div', { class: 'wrap', style: { paddingTop: '64px' } }), near = h('div'), feed = h('div', { class: 'wrap', style: { paddingTop: '64px' } });

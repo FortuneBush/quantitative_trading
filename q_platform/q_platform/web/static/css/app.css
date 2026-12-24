@@ -23,7 +23,7 @@ h1,h2,.stats b{font-family:var(--serif)}
 
 /* 页首：一行标题、一句话，不放图。总览多一个情绪读数和一排指数 */
 .head{max-width:1640px;margin:auto;padding:46px var(--gut) 0}.head h1{font-size:clamp(30px,2.7vw,40px);line-height:1.2;font-weight:600;letter-spacing:.02em;margin:0}.head>p{margin:9px 0 0;max-width:62em;color:var(--ink-2)}
-.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:34px 70px;align-items:end;padding-top:62px}.hero h1{font-size:clamp(38px,4.2vw,60px);line-height:1.15;margin:6px 0 12px}.hero .lede p{margin:0;color:var(--ink-2);font-size:17px}.hero .lede p:first-child{color:var(--ink-3);font-size:15px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:34px 70px;align-items:end;padding-top:62px}.hero h1{font-size:clamp(38px,4.2vw,60px);line-height:1.15;margin:6px 0 12px}.hero .lede p{margin:0;color:var(--ink-2);font-size:17px}.hero .lede p:first-child{color:var(--ink-3);font-size:15px}.hero .lede .link{display:inline-block;margin-top:14px}
 .gauge{min-width:260px}.gauge span{color:var(--ink-3);font-size:14.5px}.gauge p{margin:0 0 12px}.gauge b{font:600 56px/1.15 var(--serif)}.gauge em{font-style:normal;color:var(--ink-2);margin-left:9px}
 .meter{position:relative;height:5px;border-radius:3px;background:linear-gradient(90deg,var(--cold),var(--mid),var(--hot))}.meter i{position:absolute;top:-5px;width:3px;height:15px;border-radius:2px;background:var(--ink);transform:translateX(-50%)}
 .indices{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:24px}.hero .indices{grid-column:1/-1;padding-top:26px;border-top:1px solid var(--rule-2)}
@@ -80,6 +80,11 @@ ul,ol{list-style:none;margin:0;padding:0}.alerts li{padding:15px 0 15px 24px;bor
 /* 下拉框（箭头用边框画，颜色取变量）。不要叫 .pick：表格里可点选的行是 tr.pick */
 .dropdown{position:relative;display:inline-block}.dropdown:after{content:"";position:absolute;right:17px;top:50%;width:7px;height:7px;border:solid var(--ink-3);border-width:0 1.5px 1.5px 0;transform:translateY(-70%) rotate(45deg);pointer-events:none}
 select{appearance:none;background:var(--shade);border:1px solid transparent;border-radius:99px;padding:7px 42px 7px 18px;max-width:100%;cursor:pointer;transition:border-color .2s}select:focus{outline:none;border-color:var(--accent)}
+/* 明日参考：判断的大字和两行对比，今天的各项读数（数值 + 分位条） */
+.verdict>b{display:block;font:600 clamp(44px,5vw,72px)/1.15 var(--serif);margin:2px 0 20px}.verdict dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 22px;align-items:baseline;margin:0 0 18px}
+.verdict dt{color:var(--ink-2)}.verdict dd{margin:0;text-align:right;white-space:nowrap}.verdict dd b{font:600 25px var(--serif)}.verdict dd .sub{margin-left:12px}.verdict p{margin:0;max-width:42em}
+.readings li{display:grid;grid-template-columns:minmax(0,1.3fr) 86px minmax(60px,1fr) 44px;gap:14px;align-items:center;padding:11px 0;border-bottom:1px solid var(--rule-2)}.readings li:last-child{border:0}
+.readings li>span{color:var(--ink-2)}.readings b{font-weight:600;text-align:right;white-space:nowrap}.readings em{font-style:normal;color:var(--ink-3);font-size:14px;text-align:right}
 /* 星图（色块）：整屏给图。左边一列控件，右边画布，下面复盘条和色标。新起样式名前先查有没有重名（.steps、.now、.pick 都是别处在用的） */
 .starmap{display:flex;flex-direction:column;min-height:calc(100svh - var(--bar));padding:20px 22px 16px}.starmap>.empty{padding-top:30px}
 .mapHead{display:flex;align-items:flex-end;gap:14px 40px;flex-wrap:wrap;margin-bottom:14px}.mapHead h1{display:inline-block;font-size:32px;line-height:1.2;margin:0 16px 0 0}.mapHead .meta{display:inline}
@@ -123,6 +128,7 @@ footer{padding:28px var(--gut) 34px;color:var(--ink-3);font-size:14px;border-top
   .tiles{flex:none;height:66svh;min-height:430px}.mapHead .indices,.under .hint{display:none}.mapHead h1{font-size:28px}.ladder span{min-width:34px;font-size:11.5px}.ladder{margin-left:0}}
 @media (max-width:700px){
   :root{--bar:82px}body{font-size:15.5px}.top{flex-wrap:wrap;gap:2px 16px;padding-block:10px 4px}.top nav{order:3;flex-basis:100%;gap:20px}.wrap>*+*{margin-top:46px}.band{padding:44px 0;margin-top:46px}h2{font-size:23px}
+  .readings li{grid-template-columns:minmax(0,1.2fr) 76px minmax(40px,.8fr) 40px;gap:10px}.readings .code{display:none}.verdict dd b{font-size:21px}
   .head{padding-top:30px}.head h1{font-size:28px}.hero{grid-template-columns:minmax(0,1fr);gap:24px;padding-top:34px}.hero h1{font-size:38px;margin:4px 0 8px}.hero .lede p{font-size:15.5px}.gauge b{font-size:42px}.hero .indices{padding-top:20px;gap:14px 12px}
   .indices b{font-size:18px}.indices span,.indices em{font-size:13.5px}.stats{gap:18px 28px}.stats b{font-size:27px}.rip{gap:3px;height:210px}
   th,td{padding:11px 9px}.picks td:first-child{min-width:158px}.themes li{grid-template-columns:minmax(0,1.3fr) minmax(50px,.8fr) 70px;gap:12px}.themes .lead2{display:none}.right{margin-left:0}.controls{gap:8px 26px}.groups li{grid-template-columns:minmax(0,1fr) auto 70px;gap:12px}.brief li{grid-template-columns:minmax(0,1fr);gap:2px;padding:13px 0}.groups .tail,.groups .wide{display:none}.scale .note{display:none}.feedlist li{grid-template-columns:48px minmax(0,1fr)}.startip{white-space:normal;font-size:13px;max-width:300px}.stars+.who .link{display:inline-block;margin:6px 18px 0 0}

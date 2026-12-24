@@ -165,6 +165,8 @@ def test_digest_counts_what_came_after_the_close():
     assert (d["count"], d["key"], d["pos"], d["neg"]) == (3, 2, 1, 1)
     assert d["text"] == "12-24 15:00 以来共 3 条快讯，其中重要的 2 条：按关键词偏多 1 条、偏空 1 条。近 3 小时被反复提到的题材：机器人（6 条）、算力（4 条）。"
     assert outlook.digest([], "2026-12-24 15:00:00")["text"] == "12-24 15:00 以来共 0 条快讯，其中重要的 0 条。"
+    raw = [{"time": "2026-12-24 15:10:00", "importance": 3, "tone": -2}, {"time": "2026-12-24 15:11:00", "importance": 2, "tone": 4}]      # 采集进程里的原始快讯：只有重要度
+    assert (outlook.digest(raw, "2026-12-24 15:00:00")["key"], outlook.digest(raw, "2026-12-24 15:00:00")["neg"]) == (1, 1)
 
 
 def test_following_day_comes_from_the_calendar_or_the_next_weekday():
