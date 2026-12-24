@@ -1,4 +1,5 @@
-"""大盘全景：把全市场报价按申万行业、板块、市值分层汇总，给界面"大盘"页画热力图、分类对比和行业轮动。
+"""大盘全景：把全市场报价按申万行业、板块、市值分层汇总，给界面"大盘"页画热力图、分类对比和行业轮动，
+"星图"页用其中逐只股票的那部分（stocks）。
 
 只用于展示，不写入行情库：涨跌幅和成交额来自实时采集的报价（新浪，沪深，不含北交所）；行业归属用当天有效的申万分类，
 流通市值、近 20 个交易日的走势来自清洗库里最近一个交易日的数据。
@@ -190,7 +191,9 @@ class Atlas:
         shown = shown[np.argsort(-cap[shown], kind="stable")]             # 从大到小，前端截取前若干只时不用再排序
         stocks = {"symbol": [self.symbols[c] for c in shown], "name": [name[c] for c in shown],
                   "l1": [int(x) for x in self.level1[shown]], "l2": [int(x) for x in self.level2[shown]],
-                  "pct": _column(pct[shown], 4), "cap": _column(cap[shown], 2, 1e8), "amount": _column(amount[shown], 2, 1e8),
+                  "board": [int(x) for x in self.board[shown]], "size": [int(x) for x in self.size[shown]],       # 对应 groups.board / groups.size 的 id
+                  "limit": [1 if up[c] else -1 if down[c] else 0 for c in shown],                                # 1 涨停、-1 跌停（口径同上面的家数）
+                  "pct": _column(pct[shown], 4), "cap": _column(cap[shown], 2, 1e8), "amount": _column(amount[shown], 4, 1e8),      # 亿元；成交额留到万元，星图用对数刻度画它
                   "ret5": _column(far[5][shown], 4), "ret20": _column(far[20][shown], 4)}
 
         industries = summarize(self.level1, self.l1_names)

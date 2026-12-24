@@ -84,6 +84,9 @@ def test_snapshot_before_today_reaches_the_clean_database():
     stocks = s["stocks"]                                                    # 没有行业的不进热力图；按流通市值从大到小
     assert stocks["symbol"] == ["600002", "000001", "600001", "300001"] and stocks["cap"] == [297.0, 220.0, 102.0, 50.0]
     assert [s["l1"][i] for i in stocks["l1"]] == ["银行", "电子", "银行", "电子"] and stocks["pct"][1] == 0.1
+    boards = {x["id"]: x["name"] for x in s["groups"]["board"]}             # 星图用：每只股票的板块、市值层、是否涨跌停
+    assert [boards[i] for i in stocks["board"]] == ["沪市主板", "深市主板", "沪市主板", "创业板"]
+    assert stocks["size"] == [0, 0, 0, 0] and stocks["limit"] == [0, 1, 0, 0]
     r = s["rotation"]
     assert r["dates"] == DATES[2:] + ["2026-12-23"] and len(r["market"]) == atlas.DAYS
     assert by_name(r["rows"])["银行"]["values"][-1] == bank["pct"] and by_name(r["rows"])["银行"]["values"][0] == 0.0025
