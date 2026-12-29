@@ -179,11 +179,14 @@ class Api:
         jobs = total = 0
         with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
+                if line.startswith("== 每日更新"):                       # 同一个目标日又跑了一遍（重试，或上一遍被中断）：只看最近这一遍
+                    steps, jobs, total = [], 0, 0
+                    continue
                 m = re.match(r"\[(\S+ \S+)\] ([▶◀]) (\w+)(?: 退出码 (\d+)，用时 (\d+)s)?", line)
                 if m and m.group(2) == "▶":
                     steps.append({"name": m.group(3), "label": STEP_LABELS.get(m.group(3), m.group(3)), "at": m.group(1), "state": "running"})
                 elif m and steps:
-                    steps[-1].update(state={"0": "ok", "2": "partial"}.get(m.group(4), "failed"), seconds=int(m.group(5)))
+                    steps[-1].update(state={"0": "ok", "2": "partial", "4": "denied"}.get(m.group(4), "failed"), seconds=int(m.group(5)))
                 elif " rows=" in line:
                     jobs += 1
                 elif "dataset jobs outstanding" in line and not total:

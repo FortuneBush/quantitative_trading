@@ -90,6 +90,15 @@ def test_system_reports_steps_and_progress(site):
     assert u["steps"][-1]["progress"] == 0.25
 
 
+def test_system_shows_only_the_latest_run_of_a_day_and_marks_a_refusal(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "daily-2026-12-28.log").write_text(
+        "== 每日更新 目标日 2026-12-28（周度步骤: 0）\n[2026-12-29 10:03:45] ▶ fast\nx WARNING 黑名单用户\n"            # 第一遍被中断，没有结束标记
+        "== 每日更新 目标日 2026-12-28（周度步骤: 0）\n[2026-12-29 10:37:17] ▶ fast\n[2026-12-29 10:40:38] ◀ fast 退出码 4，用时 201s\n", encoding="utf-8")
+    u = Api(tmp_path).system()["update"]
+    assert [(s["name"], s["state"], s["at"]) for s in u["steps"]] == [("fast", "denied", "2026-12-29 10:37:17")] and not u["running"]
+
+
 def test_missing_results_are_null_not_errors(tmp_path):
     api = Api(tmp_path)
     assert api.live() == {"available": False, "down": []} and api.mood() is None and api.factors() is None and api.paper() == [] and api.strategies() == [] and api.pulse() == []

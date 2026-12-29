@@ -1,7 +1,7 @@
 import { h, get, post, sheet, empty, table, num, md, clock, segmented } from '../lib.js';
 import { pageHead } from '../parts.js';
 const span = s => s == null ? '' : s < 90 ? s + ' 秒' : s < 5400 ? Math.round(s / 60) + ' 分钟' : (s / 3600).toFixed(1) + ' 小时', size = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
-const STATE = { ok: '完成', partial: '部分完成', failed: '失败', running: '进行中' };
+const STATE = { ok: '完成', partial: '部分完成', failed: '失败', denied: '被数据源拒绝', running: '进行中' };
 // 自动更新：状态对应的圆点样式、可选的检查间隔（分钟）
 const DOT = { idle: 'ok', running: 'running', waiting: 'running', partial: 'partial', failed: 'failed', blocked: 'failed', down: 'failed', off: 'off' }, PACES = [15, 30, 60, 120];
 const every = m => m % 60 ? m + ' 分钟' : m / 60 + ' 小时';
@@ -41,5 +41,5 @@ function automatic(a, change, hint) {
 }
 // 常驻进程互相守着（q_platform/guard.py）：谁不在了，别的进程把它拉起来，这里列出最近几次
 const guarded = list => list?.length ? sheet('', '进程守护', '进程不在了，另外两个会把它重新启动', h('ul', { class: 'rules' }, [...list].reverse().map(e => h('li', {}, `${md(e.at)} ${clock(e.at)}　${(e.gone || []).join('、')}不在了，由${e.by}进程重新启动`)))) : null;
-const progress = u => sheet('', '行情更新', u ? `目标日 ${u.target}，${u.running ? '还在进行' : '已结束'}` : null, u ? h('ol', { class: 'steps' }, u.steps.map(x => h('li', { class: x.state }, h('i'), h('div', {}, h('b', {}, x.label), x.progress != null ? h('div', { class: 'progress', title: Math.round(x.progress * 100) + '%' }, h('i', { style: { width: x.progress * 100 + '%' } })) : null),
+const progress = u => sheet('', '行情更新', u ? `目标日 ${u.target}，${u.running ? '还在进行' : '已结束'}` : null, u ? h('ol', { class: 'steps' }, u.steps.map(x => h('li', { class: x.state === 'denied' ? 'failed' : x.state }, h('i'), h('div', {}, h('b', {}, x.label), x.progress != null ? h('div', { class: 'progress', title: Math.round(x.progress * 100) + '%' }, h('i', { style: { width: x.progress * 100 + '%' } })) : null),
   h('span', { class: 'sub' }, x.progress != null ? Math.round(x.progress * 100) + '%' : [STATE[x.state], span(x.seconds)].filter(Boolean).join('，'))))) : empty('没有更新记录。'));
