@@ -8,10 +8,12 @@
 行情是日线，一个交易日只需要更新一次，所以"间隔"是多久看一眼，不是多久重跑一遍：
 
 * 目标日 = 最近一个行情应该已经发布的交易日（当天 18:00 以后才算，baostock 约 17:30 发布）；
-* 目标日已经完整更新过（data/logs/status-<目标日>.json 的 complete）就什么也不做；
+* 目标日已经更新过就什么也不做。"更新过"看核心数据：到清洗为止的几步（CORE）都成功、清洗库到了目标日，就算完成（judge）——
+  策略、模拟盘、情绪要的数据这时已经齐了；后面的步骤（股票名单、ETF 与北交所补漏、模拟盘记账等）没成功，不值得把十几个小时的全流程重跑；
+* 完成了但有几步没成功：隔 1 小时、3 小时各重试一次，**只重跑那几步**（ONLY=... 传给更新脚本），之后等人来看；
 * 否则先问数据源有没有这一天的日线，有了才启动更新。没发布就启动的话，全市场会落到新浪慢通道，要十几个小时；
 * 收盘后、发布前（15:00~18:00）不为更早的交易日启动更新，等当天的一起做；
-* 更新没有完成时隔 1 小时、3 小时各重试一次，一个交易日最多 3 次，之后等人来看；
+* 核心数据没齐时隔 1 小时、3 小时各重试一次全流程，一个交易日最多 3 次，之后等人来看；
 * 别处已经有更新在跑（手动启动的，或本进程重启前启动的）就等它结束。
 
 本进程只用标准库，探测另起进程（带时限）。停掉本进程不会打断已经在跑的更新。更新运行的是脚本的副本
@@ -42,6 +44,10 @@ MINUTES = (5, 1440)
 DEFAULT = {"enabled": True, "minutes": 30}
 PUBLISHED, PENDING, BUSY = 0, 3, 3                # 探测进程的退出码；daily_update.sh 发现别处在跑时也退出 3
 TICK, PROBE_BUDGET, ALIVE = 15.0, 150.0, 200.0    # 多久醒一次；探测最多等多久；心跳超过这么多秒没更新就当进程不在了（要比探测时限长）
+CORE = ("fast", "index", "snapshot", "baostock", "clean")       # 到清洗为止：策略、模拟盘、情绪要的数据就齐了（见 scripts/daily_update.sh）
+STEP_LABELS = {"fast": "沪深日线与除权", "index": "指数日线", "snapshot": "ST 与指数成分", "baostock": "逐日 ST 与退市股", "clean": "清洗", "paper": "模拟盘记账",
+               "themes": "题材成分", "news": "快讯", "sentiment": "情绪日报", "universe": "股票名单", "market": "ETF、北交所与补漏", "dividends": "分红送转",
+               "delisted": "退市股财报", "corrections": "差错更正", "clean_rest": "再次清洗", "report": "质量报告", "pool": "股池复核", "factors": "因子评估"}
 
 
 def now_shanghai() -> datetime:
@@ -128,8 +134,30 @@ def due_day(now: datetime, days: Sequence[str], covered_to: str) -> Tuple[Option
     return (days[k - 1] if k else None), True
 
 
+def judge(status: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """(这一天算不算更新完了, 没成功的步骤)。退出码 0 是成功，2 是部分成功（少数证券没取到），都算过；其余算没成功。
+
+    完成 = CORE 里的步骤都跑过而且都过了，清洗库也到了目标日。没有逐步记录的（老格式、手写的）就按它自己的 complete。
+    """
+
+    steps = status.get("steps")
+    if not isinstance(steps, dict) or not steps:
+        return status.get("complete") is True, []
+    bad = [name for name, s in steps.items() if not (isinstance(s, dict) and s.get("exit") in (0, 2))]
+    core = all(name in steps and name not in bad for name in CORE)
+    return bool(core and status.get("target") and status.get("clean_last_date") == status.get("target")), bad
+
+
+def outcome(data: Path, day: str) -> Tuple[bool, List[str]]:
+    return judge(_read(data / "logs" / "status-{}.json".format(day)))
+
+
 def finished(data: Path, day: str) -> bool:
-    return _read(data / "logs" / "status-{}.json".format(day)).get("complete") is True
+    return outcome(data, day)[0]
+
+
+def labels(steps: Sequence[str]) -> str:
+    return "、".join(STEP_LABELS.get(s, s) for s in steps)
 
 
 def latest_finished(data: Path) -> Optional[str]:
@@ -142,9 +170,9 @@ def latest_finished(data: Path) -> Optional[str]:
 
 # ---- 检查 ----
 class Updater:
-    """probe(日) -> (退出码, 说明)；launch(日) -> 带 poll() 的进程；busy() -> 别处是否有更新在跑。"""
+    """probe(日) -> (退出码, 说明)；launch(日, 只重跑哪几步或 None) -> 带 poll() 的进程；busy() -> 别处是否有更新在跑。"""
 
-    def __init__(self, data: Path, probe: Callable[[str], Tuple[int, str]], launch: Callable[[str], Any], busy: Callable[[], bool],
+    def __init__(self, data: Path, probe: Callable[[str], Tuple[int, str]], launch: Callable[[str, Optional[List[str]]], Any], busy: Callable[[], bool],
                  clock: Callable[[], datetime] = now_shanghai) -> None:
         self.data, self.probe, self.launch, self.busy, self.clock = data, probe, launch, busy, clock
         old = _read(data / "auto" / "status.json")                       # 重启后接着算尝试次数
@@ -153,6 +181,7 @@ class Updater:
         self.history: List[Dict[str, Any]] = [h for h in old.get("history", []) if isinstance(h, dict)][-10:] if isinstance(old.get("history"), list) else []
         self.child: Any = None
         self.child_day: Optional[str] = None
+        self.child_only: List[str] = []
         self.started: Optional[datetime] = None
         self.checked: Optional[datetime] = None
         self.elsewhere = False
@@ -184,7 +213,8 @@ class Updater:
             return self._say("idle", "交易日历里还没有可以更新的交易日")
         if self.tries["day"] != target:
             self.tries = {"day": target, "count": 0, "ended": None}
-        if finished(self.data, target):
+        done, failed = outcome(self.data, target)
+        if done and not failed:
             return self._say("idle", "行情已更新到 {}".format(md(target)))
         if self.busy():
             self.elsewhere = True
@@ -193,11 +223,19 @@ class Updater:
             return self._say("waiting", "今天的行情 {} 以后发布，到时连同 {} 一起更新".format(READY, md(target)))
         count, ended = self.tries["count"], self.tries["ended"]
         if count >= MAX_ATTEMPTS:
+            if done:
+                return self._say("partial", "行情已更新到 {}；{}没成功，重试过了，要看日志 data/logs/daily-{}.log".format(md(target), labels(failed), target))
             return self._say("failed", "{} 试了 {} 次都没有完成，要看日志 data/logs/daily-{}.log".format(md(target), count, target))
         if count and ended:
             again = datetime.strptime(ended, STAMP) + timedelta(hours=RETRY_HOURS[count - 1])
             if now < again:
+                if done:
+                    return self._say("partial", "行情已更新到 {}；{}没成功，{} 以后只重试这几步".format(md(target), labels(failed), again.strftime("%m-%d %H:%M")))
                 return self._say("waiting", "{} 的更新没有完成，{} 以后重试".format(md(target), again.strftime("%m-%d %H:%M")))
+        if done:                                                            # 数据已经齐了：不用再问数据源，只把没成功的几步重跑
+            self.child, self.child_day, self.child_only, self.started = self.launch(target, list(failed)), target, list(failed), now
+            self.tries["count"] = count + 1
+            return self._say("running", "行情已更新到 {}，正在重试没成功的几步：{}".format(md(target), labels(failed)))
         self._say("waiting", "正在问数据源有没有 {} 的行情".format(md(target)))
         self._publish(now, config)                                          # 探测可能要一两分钟，先让界面知道
         code, note = self.probe(target)
@@ -206,7 +244,7 @@ class Updater:
             return self._say("waiting", "数据源还没有发布 {} 的行情{}".format(md(target), doubt))
         if code != PUBLISHED:
             return self._say("waiting", "没能问到数据源：{}".format(note or "退出码 {}".format(code)))
-        self.child, self.child_day, self.started = self.launch(target), target, now
+        self.child, self.child_day, self.child_only, self.started = self.launch(target, None), target, [], now
         self.tries["count"] = count + 1
         self._say("running", "正在更新 {}{}".format(md(target), "（第 {} 次）".format(count + 1) if count else ""))
 
@@ -217,9 +255,11 @@ class Updater:
             self.tries["count"], self.checked = max(0, self.tries["count"] - 1), now
             return self._say("running", "另一个更新正在运行，等它结束")
         self.tries["ended"] = now.strftime(STAMP)
-        self.history = (self.history + [{"target": day, "started": started.strftime(STAMP), "finished": now.strftime(STAMP),
-                                         "seconds": int((now - started).total_seconds()), "complete": finished(self.data, day)}])[-10:]
-        LOG.info("%s 的更新结束：%s", day, "完成" if self.history[-1]["complete"] else "没有完成（退出码 {}）".format(code))
+        done, failed = outcome(self.data, day)
+        self.history = (self.history + [{"target": day, "started": started.strftime(STAMP), "finished": now.strftime(STAMP), "seconds": int((now - started).total_seconds()),
+                                         "complete": done, "failed": failed if done else [], "only": list(self.child_only)}])[-10:]
+        LOG.info("%s 的%s结束：%s", day, "重试" if self.child_only else "更新",
+                 "没有完成（退出码 {}）".format(code) if not done else "完成，{}没成功".format(labels(failed)) if failed else "完成")
 
     def _say(self, state: str, message: str) -> None:
         if (state, message) != (self.view.get("state"), self.view.get("message")):
@@ -253,7 +293,8 @@ def summary(data: Path, now: Optional[datetime] = None) -> Dict[str, Any]:
         state, message = "off", "自动更新已关闭"
     elif state == "off":
         state, message = "waiting", "已打开，马上开始检查"
-    out = dict(config, alive=alive, state=state, message=message, have=latest_finished(data), history=(status.get("history") or [])[-5:])
+    history = [dict(h, failed=labels(h.get("failed") or []), only=labels(h.get("only") or [])) for h in (status.get("history") or [])[-5:] if isinstance(h, dict)]
+    out = dict(config, alive=alive, state=state, message=message, have=latest_finished(data), history=history)
     out.update({k: status.get(k) for k in ("target", "checked")})
     out["started"] = status.get("started") if alive and state == "running" else None
     try:                                                                    # 按现在的间隔算，改了间隔不用等常驻进程醒来
@@ -310,17 +351,18 @@ def probe_process(data: Path, day: str, budget: float = PROBE_BUDGET) -> Tuple[i
     return done.returncode, (said[-1].strip() if said else "")[:160]
 
 
-def start_update(script: Path, day: str) -> Any:
+def start_update(script: Path, day: str, only: Optional[Sequence[str]] = None) -> Any:
     """运行脚本的一份副本：bash 边读边执行，更新要跑几个小时，这期间同步代码改写了原脚本也不会跑乱。
 
     副本和原脚本放在同一个目录（脚本靠自己的位置找项目根目录）。输出进本进程的日志，详细的在 data/logs/daily-<日>.log。
+    only：只重跑这几步（通过环境变量 ONLY 告诉脚本）。
     """
 
     copy = script.with_name(".{}.auto{}".format(script.stem, script.suffix))
     temporary = copy.with_name(copy.name + ".tmp")
     shutil.copyfile(script, temporary)
     temporary.replace(copy)                                                  # 换成新文件而不是改写旧的
-    return subprocess.Popen(["bash", str(copy), day], stdin=subprocess.DEVNULL)
+    return subprocess.Popen(["bash", str(copy), day], stdin=subprocess.DEVNULL, env=dict(os.environ, ONLY=" ".join(only)) if only else None)
 
 
 def locked(path: Path) -> bool:
@@ -346,11 +388,16 @@ def locked(path: Path) -> bool:
 
 
 def run(data: Path, script: Path, once: bool = False) -> None:
-    updater = Updater(data, lambda day: probe_process(data, day), lambda day: start_update(script, day), lambda: locked(data / "logs" / "daily_update.lock"))
+    from q_platform.guard import Guard
+
+    updater = Updater(data, lambda day: probe_process(data, day), lambda day, only: start_update(script, day, only), lambda: locked(data / "logs" / "daily_update.lock"))
+    watch = Guard(Path.cwd(), "auto")                                        # 顺便守着采集和界面
     LOG.info("自动更新启动：数据目录 %s，更新脚本 %s", data, script)
     while True:
         try:
             updater.step()
+            if not once:
+                watch.check()
         except Exception:  # noqa: BLE001 - 常驻进程不能因一次异常退出
             LOG.exception("本轮检查失败")
             if once:

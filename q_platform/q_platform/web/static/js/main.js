@@ -32,8 +32,8 @@ async function route() {
 async function poll() {
   const say = (state, text) => { feed.className = 'feed ' + state; feed.title = text; feed.replaceChildren(h('i'), h('span', {}, text)); };
   try {
-    const v = await get('/api/live'), late = !v.available || v.age > 600;
-    say(late ? 'late' : 'on', !v.available ? '实时采集没有启动' : late ? `采集已停 ${Math.round(v.age / 60)} 分钟` : `实时采集 ${clock(v.at)}`);
+    const v = await get('/api/live'), late = !v.available || v.age > 600, gone = v.down || [];                 // gone：该在却不在的常驻进程
+    say(late || gone.length ? 'late' : 'on', gone.length ? `${gone.join('、')}没有在运行` : !v.available ? '实时采集没有启动' : late ? `采集已停 ${Math.round(v.age / 60)} 分钟` : `实时采集 ${clock(v.at)}`);
     if (v.available) { ctx.live = v; for (const fn of ctx.listeners) Promise.resolve(fn(v)).catch(e => console.error(e)); }
   } catch { say('late', '连不上服务器'); }
 }

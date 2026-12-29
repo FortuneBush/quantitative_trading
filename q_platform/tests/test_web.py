@@ -92,7 +92,7 @@ def test_system_reports_steps_and_progress(site):
 
 def test_missing_results_are_null_not_errors(tmp_path):
     api = Api(tmp_path)
-    assert api.live() == {"available": False} and api.mood() is None and api.factors() is None and api.paper() == [] and api.strategies() == [] and api.pulse() == []
+    assert api.live() == {"available": False, "down": []} and api.mood() is None and api.factors() is None and api.paper() == [] and api.strategies() == [] and api.pulse() == []
     assert api.system()["update"] is None
 
 

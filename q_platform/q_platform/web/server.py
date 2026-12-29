@@ -123,4 +123,10 @@ def serve(data: Path, port: int, ready: Optional[Any] = None) -> None:
     LOG.info("界面在 http://127.0.0.1:%d", server.server_address[1])
     if ready:
         ready(server)
+    else:                                                                    # 常驻运行时顺便守着采集和自动更新（测试里传了 ready 的不守）
+        import threading
+
+        from q_platform.guard import Guard
+
+        threading.Thread(target=Guard(Path.cwd(), "web").watch, daemon=True).start()
     server.serve_forever()

@@ -5,8 +5,10 @@
 #   scripts/daily_update.sh                # 目标日 = 最近一个已收盘（上海时间 15:30 之后）的交易日
 #   scripts/daily_update.sh 2026-12-15     # 指定目标日
 #   WEEKLY=1 scripts/daily_update.sh       # 强制跑周度步骤；WEEKLY=0 这次不跑
+#   ONLY="paper universe" scripts/daily_update.sh 2026-12-28   # 只重跑这几步（自动更新重试没成功的步骤时用），结果并进原来的摘要
 #
-# 每一步失败只记录，不中断后面的步骤；同一目标日已经完整跑完会直接退出（FORCE=1 重跑）。
+# 每一步失败只记录，不中断后面的步骤；同一目标日已经更新完会直接退出（FORCE=1 重跑）。
+# "更新完"看核心数据：到清洗为止的几步都成功、清洗库到了目标日就算（q_platform/auto/updater.py 的 judge）；后面的步骤没成功记在摘要的 failed 里。
 # 日志：data/logs/daily-<目标日>.log；结果摘要：data/logs/status-<目标日>.json
 
 set -u
@@ -48,7 +50,14 @@ if [[ ! "$TARGET" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
 fi
 LOG="data/logs/daily-$TARGET.log"
 STATUS="data/logs/status-$TARGET.json"
-if [[ -f "$STATUS" && "${FORCE:-0}" != "1" ]] && grep -q '"complete": true' "$STATUS"; then
+# 只重跑几步时：重跑了名单要接着补漏，重跑了补漏（或分红等）后面的再次清洗和质量报告也要跟着重跑；重跑了题材或快讯，情绪日报也要
+ONLY="${ONLY:-}"
+if [[ -n "$ONLY" ]]; then
+    [[ " $ONLY " == *" universe "* && " $ONLY " != *" market "* ]] && ONLY="$ONLY market"          # 名单换了，按新名单补漏
+    [[ " $ONLY " =~ \ (universe|market|dividends|delisted|corrections)\  ]] && ONLY="$ONLY clean_rest report"
+    [[ " $ONLY " =~ \ (themes|news)\  ]] && ONLY="$ONLY sentiment"
+fi
+if [[ -z "$ONLY" && -f "$STATUS" && "${FORCE:-0}" != "1" ]] && grep -q '"complete": true' "$STATUS"; then
     echo "$TARGET 已经更新过（$STATUS），FORCE=1 可重跑"
     exit 0
 fi
@@ -59,8 +68,9 @@ now() { date -u -d '+8 hour' '+%F %T'; }   # 上海时间（服务器没有时�
 
 declare -A RESULT
 STEPS=()
-step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码
+step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码。给了 ONLY 时不在里面的跳过
     local name="$1"; shift
+    if [[ -n "$ONLY" && " $ONLY " != *" $name "* ]]; then return 0; fi
     STEPS+=("$name")
     local t0=$(date +%s)
     echo "[$(now)] ▶ $name" | tee -a "$LOG"
@@ -71,7 +81,7 @@ step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码
     return 0
 }
 
-echo "== 每日更新 目标日 $TARGET（周度步骤: $WEEKLY）" | tee -a "$LOG"
+echo "== 每日更新 目标日 $TARGET（周度步骤: $WEEKLY）${ONLY:+ 只重跑: $ONLY}" | tee -a "$LOG"
 
 # 1. 沪深股票日线、复权因子、逐日 ST：baostock 快速通道（约 15 分钟）；对不上的整只留给第 5 步的新浪通道
 step fast $PY -m q_platform.data.fast_bars --db "$DB" --end "$TARGET"
@@ -85,7 +95,7 @@ step baostock $PY -m q_platform.data.reference --db "$DB" history --end "$TARGET
 
 # 4. 清洗。到这里策略和模拟盘需要的数据就齐了
 step clean $PY -m q_platform.clean build
-touch "data/logs/core-ready-$TARGET"
+[[ -z "$ONLY" ]] && touch "data/logs/core-ready-$TARGET"
 # 模拟盘：补信号、记账、写报告（没有开户时什么也不做）
 step paper $PY -m q_platform.paper update
 # 情绪与题材：题材成分快照、快讯，验证到期预测，生成日报 data/sentiment/<目标日>.md
@@ -114,18 +124,24 @@ if [[ "$WEEKLY" == 1 ]]; then
     step factors $PY -m q_platform.factors eval --start 2015-01-01 --freq W \
         --boards SH_MAIN,SZ_MAIN,CHINEXT,STAR --out data/factors/latest.md --checkpoint ""
     # 估值 / 财报刷新（market 这一步）没有失败才记下"做过了"；失败的话下次更新再跑一遍周度步骤
-    if [[ "${RESULT[market]%% *}" =~ ^[02]$ ]]; then
+    if [[ -n "${RESULT[market]:-}" && "${RESULT[market]%% *}" =~ ^[02]$ ]]; then
         $PY -m q_platform.data.weekly done "$TARGET" 2>&1 | tee -a "$LOG"
     fi
 fi
 
 # 结果摘要
-$PY - "$TARGET" "$STATUS" "$WEEKLY" "$(for s in "${STEPS[@]}"; do echo "$s ${RESULT[$s]}"; done)" <<'EOF' | tee -a "$LOG"
+$PY - "$TARGET" "$STATUS" "$WEEKLY" "$(for s in ${STEPS[@]+"${STEPS[@]}"}; do echo "$s ${RESULT[$s]}"; done)" "$ONLY" <<'EOF' | tee -a "$LOG"
 import json, sqlite3, sys
 from datetime import datetime
+from q_platform.auto.updater import judge
 from q_platform.data.reference import SHANGHAI
-target, path, weekly, lines = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+target, path, weekly, lines, only = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4], sys.argv[5].split()
 steps = {}
+if only:                                    # 只重跑了几步：其余步骤沿用上一次的结果
+    try:
+        steps = dict(json.load(open(path)).get("steps") or {})
+    except (OSError, ValueError):
+        steps = {}
 for line in lines.strip().splitlines():
     name, code, seconds = line.split()
     steps[name] = {"exit": int(code), "seconds": int(seconds)}
@@ -136,13 +152,14 @@ stocks_at_target = raw.execute(
     (target,)).fetchone()[0]
 clean = sqlite3.connect("file:data/clean.db?mode=ro", uri=True)
 clean_last = clean.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
-# 退出码 2 = 部分失败（少数证券或指数没取到，停牌、新股、网络抖动等），记下来但不算整体失败
-ok = all(s["exit"] in (0, 2) for s in steps.values())
+# 退出码 2 = 部分失败（少数证券或指数没取到，停牌、新股、网络抖动等），记下来但不算失败。
+# complete：核心几步（到清洗为止）都过了、清洗库到了目标日；failed：没成功的步骤，自动更新之后只重试它们
 status = {
     "target": target, "finished_at": datetime.now(SHANGHAI).isoformat(timespec="seconds"), "weekly": weekly,
     "steps": steps, "partial": [name for name, s in steps.items() if s["exit"] == 2], "backfill_jobs": jobs, "stocks_with_bar_on_target": stocks_at_target,
-    "clean_last_date": clean_last, "complete": ok and clean_last == target,
+    "clean_last_date": clean_last,
 }
+status["complete"], status["failed"] = judge(status)
 with open(path, "w") as f:
     json.dump(status, f, ensure_ascii=False, indent=2)
 print(json.dumps(status, ensure_ascii=False, indent=2))

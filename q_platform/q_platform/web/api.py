@@ -12,11 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from q_platform import guard
+from q_platform.auto.updater import STEP_LABELS
 from q_platform.data.reference import SHANGHAI
-
-STEP_LABELS = {"fast": "沪深日线与除权", "index": "指数日线", "snapshot": "ST 与指数成分", "baostock": "逐日 ST 与退市股", "clean": "清洗", "paper": "模拟盘记账",
-               "themes": "题材成分", "news": "快讯", "sentiment": "情绪日报", "universe": "股票名单", "market": "ETF、北交所与补漏", "clean_rest": "再次清洗",
-               "report": "质量报告", "pool": "股池复核", "factors": "因子评估"}
 
 
 class ApiError(Exception):
@@ -62,11 +60,12 @@ class Api:
     # ---- 接口 ----
     def live(self) -> Dict[str, Any]:
         body = self._json("live", "live.json")
+        gone = guard.down(self.data / "live")                           # 该在却不在的常驻进程：顶栏会提醒
         if body is None:
-            return {"available": False}
+            return {"available": False, "down": gone}
         now = datetime.now(SHANGHAI).replace(tzinfo=None)
         age = (now - datetime.strptime(body["at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
-        return dict({k: v for k, v in body.items() if k != "news"}, available=True, age=max(0, round(age)), headlines=[n for n in body["news"] if n["key"]][:8])
+        return dict({k: v for k, v in body.items() if k != "news"}, available=True, age=max(0, round(age)), headlines=[n for n in body["news"] if n["key"]][:8], down=gone)
 
     def pulse(self, days: int = 1) -> List[Dict[str, Any]]:
         """最近 days 天的盘中走势（上涨占比、涨跌停等）；minute 是交易日里的第几分钟，filled 表示由 5 分钟线补算。"""
@@ -173,7 +172,7 @@ class Api:
         update = self._cached("update", logs[-1].stat().st_mtime_ns if logs else 0, 60, lambda: self._update(logs[-1])) if logs else None
         live = self._json("live", "live.json") or {}
         return {"update": update, "coverage": self._cached("coverage", int(time.time() // 900), 1800, self._coverage),
-                "sources": live.get("status", {}), "live_at": live.get("at"), "files": self._files()}
+                "sources": live.get("status", {}), "live_at": live.get("at"), "files": self._files(), "guard": guard.events(self.data / "live")[-6:]}
 
     def _update(self, path: Path) -> Dict[str, Any]:
         steps: List[Dict[str, Any]] = []

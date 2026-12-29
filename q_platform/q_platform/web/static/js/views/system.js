@@ -3,7 +3,7 @@ import { pageHead } from '../parts.js';
 const span = s => s == null ? '' : s < 90 ? s + ' 秒' : s < 5400 ? Math.round(s / 60) + ' 分钟' : (s / 3600).toFixed(1) + ' 小时', size = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
 const STATE = { ok: '完成', partial: '部分完成', failed: '失败', running: '进行中' };
 // 自动更新：状态对应的圆点样式、可选的检查间隔（分钟）
-const DOT = { idle: 'ok', running: 'running', waiting: 'running', failed: 'failed', down: 'failed', off: 'off' }, PACES = [15, 30, 60, 120];
+const DOT = { idle: 'ok', running: 'running', waiting: 'running', partial: 'partial', failed: 'failed', down: 'failed', off: 'off' }, PACES = [15, 30, 60, 120];
 const every = m => m % 60 ? m + ' 分钟' : m / 60 + ' 小时';
 const when = (s, today) => s.slice(0, 10) === today ? clock(s) : md(s) + ' ' + clock(s);
 
@@ -15,7 +15,7 @@ export default async function (root) {
     catch (e) { hint.textContent = '没有保存：' + e.message; }
     draw();
   };
-  const draw = () => left.replaceChildren(automatic(a, change, hint), progress(s.update));
+  const draw = () => left.replaceChildren(...[automatic(a, change, hint), progress(s.update), guarded(s.guard)].filter(Boolean));
   draw();
   root.append(pageHead('数据与系统', '采集、清洗和计算都在服务器上完成'),
     h('div', { class: 'wrap', style: { paddingTop: '34px' } }, h('div', { class: 'grid' }, left,
@@ -34,9 +34,12 @@ function automatic(a, change, hint) {
   return sheet('', '自动更新', a.enabled ? `每 ${every(a.minutes)}检查一次` : '已关闭',
     h('ol', { class: 'steps now' }, h('li', { class: DOT[a.state] || 'running' }, h('i'), h('div', {}, h('b', {}, a.message), times ? h('div', { class: 'sub' }, times) : null))),
     h('div', { class: 'pace' }, h('span', { class: 'sub' }, '检查间隔'), segmented([['off', '关闭'], ...paces.map(m => [m, every(m)])], a.enabled ? a.minutes : 'off', change)), hint,
-    h('p', { class: 'sub', style: { margin: '14px 0 0', maxWidth: '34em' } }, '按这个间隔去问数据源；新一个交易日的行情发布了（一般在 18:00 以后）才开始更新，一个交易日只更新一次。'),
+    h('p', { class: 'sub', style: { margin: '14px 0 0', maxWidth: '34em' } }, '按这个间隔去问数据源；新一个交易日的行情发布了（一般在 18:00 以后）才开始更新，一个交易日只更新一次。日线和清洗库到了就算更新完；后面的步骤没成功的，隔一阵只重试那几步。'),
     a.history.length ? [h('h3', { style: { marginTop: '30px' } }, '最近几次更新'), table([{ key: 'target', label: '交易日', fixed: true, cell: x => md(x.target) }, { key: 'finished', label: '结束', fixed: true, right: true, cell: x => md(x.finished) + ' ' + clock(x.finished) },
-      { key: 'seconds', label: '用时', fixed: true, right: true, cell: x => span(x.seconds) }, { key: 'complete', label: '', fixed: true, right: true, cell: x => h('span', { class: 'tag ' + (x.complete ? 'good' : 'warn') }, x.complete ? '完成' : '没有完成') }], [...a.history].reverse())] : null);
+      { key: 'seconds', label: '用时', fixed: true, right: true, cell: x => span(x.seconds) }, { key: 'complete', label: '', fixed: true, right: true, cell: x => [h('span', { class: 'tag ' + (x.complete && !x.failed ? 'good' : 'warn') }, !x.complete ? '没有完成' : x.failed ? '有几步没成功' : x.only ? '补上了' : '完成'),
+        x.complete && x.failed ? h('div', { class: 'sub', style: { whiteSpace: 'normal' } }, x.failed) : x.only ? h('div', { class: 'sub', style: { whiteSpace: 'normal' } }, '只重试 ' + x.only) : null] }], [...a.history].reverse())] : null);
 }
+// 常驻进程互相守着（q_platform/guard.py）：谁不在了，别的进程把它拉起来，这里列出最近几次
+const guarded = list => list?.length ? sheet('', '进程守护', '进程不在了，另外两个会把它重新启动', h('ul', { class: 'rules' }, [...list].reverse().map(e => h('li', {}, `${md(e.at)} ${clock(e.at)}　${(e.gone || []).join('、')}不在了，由${e.by}进程重新启动`)))) : null;
 const progress = u => sheet('', '行情更新', u ? `目标日 ${u.target}，${u.running ? '还在进行' : '已结束'}` : null, u ? h('ol', { class: 'steps' }, u.steps.map(x => h('li', { class: x.state }, h('i'), h('div', {}, h('b', {}, x.label), x.progress != null ? h('div', { class: 'progress', title: Math.round(x.progress * 100) + '%' }, h('i', { style: { width: x.progress * 100 + '%' } })) : null),
   h('span', { class: 'sub' }, x.progress != null ? Math.round(x.progress * 100) + '%' : [STATE[x.state], span(x.seconds)].filter(Boolean).join('，'))))) : empty('没有更新记录。'));

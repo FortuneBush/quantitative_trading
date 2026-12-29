@@ -55,7 +55,8 @@ def main(argv=None) -> int:
     print("自动更新：{}，每 {} 分钟检查一次".format("开" if s["enabled"] else "关", s["minutes"]))
     print("状态：{}{}".format(s["message"], "；上次检查 {}".format(s["checked"]) if s["checked"] else "") + ("，下次 {}".format(s["next"]) if s["next"] else ""))
     for h in s["history"]:
-        print("  {target}  {finished} 结束，用时 {seconds} 秒，{0}".format("完成" if h["complete"] else "没有完成", **h))
+        result = "没有完成" if not h["complete"] else "完成，{}没成功".format(h["failed"]) if h.get("failed") else "完成"
+        print("  {target}  {finished} 结束，用时 {seconds} 秒，{0}{1}".format(result, "（只重试 {}）".format(h["only"]) if h.get("only") else "", **h))
     return 0
 
 

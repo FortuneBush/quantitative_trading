@@ -26,7 +26,7 @@ class Desk:
     """临时数据目录加一个 Updater：answers 是探测依次给出的回答，最后一个一直沿用。"""
 
     def __init__(self, root, answers=((PUBLISHED, ""),)):
-        self.root, self.answers, self.probed, self.runs, self.locked = root, list(answers), [], [], False
+        self.root, self.answers, self.probed, self.runs, self.only, self.locked = root, list(answers), [], [], [], False
         conn = sqlite3.connect(root / "market.db")
         conn.execute("CREATE TABLE trade_calendar (trade_date TEXT PRIMARY KEY, is_open INTEGER)")
         day = date(2026, 12, 1)
@@ -44,18 +44,22 @@ class Desk:
         self.probed.append(day)
         return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
 
-    def _launch(self, day):
+    def _launch(self, day, only=None):
         self.runs.append((day, Process()))
+        self.only.append(only)
         return self.runs[-1][1]
 
     def step(self, text):
         return self.updater.step(at(text))
 
-    def finish(self, complete, code=0):
+    def finish(self, complete, code=0, steps=None):
+        """steps：{步骤: 退出码}，给了就按脚本的样子写逐步结果（清洗库算到了目标日）。"""
+
         day, process = self.runs[-1]
-        if complete:
+        if complete or steps:
+            body = {"target": day, "complete": True} if not steps else {"target": day, "clean_last_date": day, "steps": {k: {"exit": v, "seconds": 1} for k, v in steps.items()}}
             (self.root / "logs").mkdir(exist_ok=True)
-            (self.root / "logs" / "status-{}.json".format(day)).write_text(json.dumps({"target": day, "complete": True}), encoding="utf-8")
+            (self.root / "logs" / "status-{}.json".format(day)).write_text(json.dumps(body), encoding="utf-8")
         process.code = code
 
 
@@ -94,7 +98,9 @@ def test_waits_for_the_source_then_updates_once(tmp_path):
     desk.finish(True)
     view = desk.step("2026-12-23 22:00")
     assert view["state"] == "idle" and view["message"] == "行情已更新到 12-23" and view["started"] is None
-    assert view["history"] == [{"target": "2026-12-23", "started": "2026-12-23 18:30:00", "finished": "2026-12-23 22:00:00", "seconds": 12600, "complete": True}]
+    assert view["history"] == [{"target": "2026-12-23", "started": "2026-12-23 18:30:00", "finished": "2026-12-23 22:00:00", "seconds": 12600, "complete": True,
+                                "failed": [], "only": []}]
+    assert desk.only == [None]                                             # 全流程
     desk.step("2026-12-24 10:00")
     assert len(desk.probed) == 2 and len(desk.runs) == 1                   # 一个交易日只更新一次
 
@@ -244,3 +250,74 @@ def test_published_needs_most_of_the_sample(tmp_path):
     assert updater.published(tmp_path / "market.db", "2026-12-23", rows=rows(15))[0] is False
     asked.clear()
     assert updater.published(tmp_path / "market.db", "2026-12-23", rows=lambda code: [["2026-12-22", "10.0", "1"]])[0] is False
+
+
+CORE_OK = {"fast": 0, "index": 0, "snapshot": 2, "baostock": 0, "clean": 0}
+
+
+def test_judge_counts_the_day_done_once_the_core_steps_passed():
+    def status(steps, clean="2026-12-23"):
+        return {"target": "2026-12-23", "clean_last_date": clean, "steps": {k: {"exit": v, "seconds": 1} for k, v in steps.items()}}
+
+    assert updater.judge(status(dict(CORE_OK, paper=0, market=2))) == (True, [])                         # 退出码 2 是部分成功，算过
+    assert updater.judge(status(dict(CORE_OK, paper=1, universe=1, market=2))) == (True, ["paper", "universe"])
+    assert updater.judge(status(dict(CORE_OK, clean=1))) == (False, ["clean"])                           # 核心步骤没过
+    assert updater.judge(status({"fast": 0, "index": 0})) == (False, [])                                 # 核心步骤没跑全
+    assert updater.judge(status(dict(CORE_OK), clean="2026-12-22")) == (False, [])                       # 清洗库没到目标日
+    assert updater.judge({"target": "2026-12-23", "complete": True}) == (True, [])                       # 没有逐步记录的按它自己说的
+    assert updater.judge({}) == (False, []) and updater.judge({"complete": "yes"}) == (False, [])
+    assert updater.labels(["paper", "universe", "x"]) == "模拟盘记账、股票名单、x"
+
+
+def test_core_done_with_failed_steps_retries_only_those_steps(desk):
+    desk.step("2026-12-23 18:00")
+    desk.finish(False, steps=dict(CORE_OK, paper=1, universe=1, market=2))
+    view = desk.step("2026-12-23 20:00")
+    assert view["state"] == "partial" and view["message"] == "行情已更新到 12-23；模拟盘记账、股票名单没成功，12-23 21:00 以后只重试这几步"
+    assert view["history"][-1]["complete"] and view["history"][-1]["failed"] == ["paper", "universe"] and updater.finished(desk.root, "2026-12-23")
+    desk.step("2026-12-23 20:40")
+    assert len(desk.runs) == 1 and len(desk.probed) == 1                    # 没到时间不动，也不用再问数据源
+    view = desk.step("2026-12-23 21:10")
+    assert view["state"] == "running" and "正在重试没成功的几步：模拟盘记账、股票名单" in view["message"] and desk.only == [None, ["paper", "universe"]] and len(desk.probed) == 1
+    desk.finish(False, steps=dict(CORE_OK, paper=0, universe=1, market=2))  # 模拟盘补上了，名单还是不行
+    view = desk.step("2026-12-23 21:20")
+    assert view["history"][-1] == {"target": "2026-12-23", "started": "2026-12-23 21:10:00", "finished": "2026-12-23 21:20:00", "seconds": 600, "complete": True,
+                                   "failed": ["universe"], "only": ["paper", "universe"]}
+    assert "股票名单没成功，12-24 00:20 以后只重试这几步" in view["message"]
+    desk.step("2026-12-24 00:30")
+    assert desk.only[-1] == ["universe"]
+    desk.finish(False, steps=dict(CORE_OK, paper=0, universe=1, market=2))
+    view = desk.step("2026-12-24 00:40")
+    assert view["state"] == "partial" and view["message"] == "行情已更新到 12-23；股票名单没成功，重试过了，要看日志 data/logs/daily-2026-12-23.log"
+    desk.step("2026-12-24 12:00")
+    assert len(desk.runs) == 3                                              # 试过三次就等人来看，全流程一次也没有重跑
+    seen = updater.summary(desk.root, at("2026-12-24 12:00"))
+    assert seen["have"] == "2026-12-23" and seen["history"][-1]["failed"] == "股票名单" and seen["history"][-1]["only"] == "股票名单" and seen["history"][0]["only"] == ""
+
+
+def test_failed_steps_fixed_on_retry_end_quietly(desk):
+    desk.step("2026-12-23 18:00")
+    desk.finish(False, steps=dict(CORE_OK, paper=1))
+    desk.step("2026-12-23 18:10")
+    desk.step("2026-12-23 19:15")
+    desk.finish(False, steps=dict(CORE_OK, paper=0))
+    view = desk.step("2026-12-23 19:20")
+    assert view["state"] == "idle" and view["message"] == "行情已更新到 12-23" and view["history"][-1]["failed"] == [] and len(desk.runs) == 2
+
+
+def test_old_status_with_a_failed_side_step_no_longer_reruns_everything(desk):
+    (desk.root / "logs").mkdir()
+    old = {"target": "2026-12-23", "clean_last_date": "2026-12-23", "complete": False, "steps": {k: {"exit": v, "seconds": 9} for k, v in dict(CORE_OK, paper=1).items()}}
+    (desk.root / "logs" / "status-2026-12-23.json").write_text(json.dumps(old), encoding="utf-8")      # 老规则下写的：有一步失败就标成没完成
+    view = desk.step("2026-12-23 18:00")
+    assert view["state"] == "running" and desk.only == [["paper"]] and not desk.probed                   # 只补模拟盘那一步
+
+
+def test_start_update_passes_the_steps_to_the_script(tmp_path, monkeypatch):
+    script = tmp_path / "daily_update.sh"
+    script.write_text("#!/bin/bash\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda command, **kw: seen.append((command, kw.get("env"))) or "process")
+    assert updater.start_update(script, "2026-12-23") == "process" and updater.start_update(script, "2026-12-23", ["paper", "universe"]) == "process"
+    assert seen[0][0][:2] == ["bash", str(tmp_path / ".daily_update.auto.sh")] and seen[0][0][2] == "2026-12-23" and seen[0][1] is None
+    assert seen[1][1]["ONLY"] == "paper universe" and (tmp_path / ".daily_update.auto.sh").exists()

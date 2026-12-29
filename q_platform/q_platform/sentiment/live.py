@@ -754,7 +754,10 @@ def run(db: str, clean: str, out: Path, once: bool = False, cache: Optional[str]
 
     from q_platform.data.transport import limited_http
 
+    from q_platform.guard import Guard
+
     conn = store.connect(db)
+    watch = Guard(Path.cwd(), "live")                                      # 顺便守着界面和自动更新
     with limited_http(120, timeout=(10, 25)):
         live = Live(conn, clean, out, ak, cache, db)
         if not once:
@@ -769,4 +772,8 @@ def run(db: str, clean: str, out: Path, once: bool = False, cache: Optional[str]
                     raise
             if once:
                 return
+            try:
+                watch.check()
+            except Exception:  # noqa: BLE001
+                LOG.exception("守护检查失败")
             time.sleep(max(5.0, 30.0 - (time.time() - began)))
