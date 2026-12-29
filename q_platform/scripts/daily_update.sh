@@ -8,7 +8,8 @@
 #   ONLY="paper universe" scripts/daily_update.sh 2026-12-28   # 只重跑这几步（自动更新重试没成功的步骤时用），结果并进原来的摘要
 #
 # 每一步失败只记录，不中断后面的步骤；同一目标日已经更新完会直接退出（FORCE=1 重跑）。
-# "更新完"看核心数据：到清洗为止的几步都成功、清洗库到了目标日就算（q_platform/auto/updater.py 的 judge）；后面的步骤没成功记在摘要的 failed 里。
+# "更新完"看核心数据：行情、指数、ST 与成分快照、清洗这几步都成功、清洗库到了目标日就算（q_platform/auto/updater.py 的 judge）；
+# 其余步骤（含 baostock 补充）没成功记在摘要的 failed 里。
 # 日志：data/logs/daily-<目标日>.log；结果摘要：data/logs/status-<目标日>.json
 
 set -u
@@ -50,11 +51,11 @@ if [[ ! "$TARGET" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
 fi
 LOG="data/logs/daily-$TARGET.log"
 STATUS="data/logs/status-$TARGET.json"
-# 只重跑几步时：重跑了名单要接着补漏，重跑了补漏（或分红等）后面的再次清洗和质量报告也要跟着重跑；重跑了题材或快讯，情绪日报也要
+# 只重跑几步时：重跑了名单要接着补漏，重跑了补漏（或 baostock 补充、分红等）后面的再次清洗和质量报告也要跟着重跑；重跑了题材或快讯，情绪日报也要
 ONLY="${ONLY:-}"
 if [[ -n "$ONLY" ]]; then
     [[ " $ONLY " == *" universe "* && " $ONLY " != *" market "* ]] && ONLY="$ONLY market"          # 名单换了，按新名单补漏
-    [[ " $ONLY " =~ \ (universe|market|dividends|delisted|corrections)\  ]] && ONLY="$ONLY clean_rest report"
+    [[ " $ONLY " =~ \ (baostock|universe|market|dividends|delisted|corrections)\  ]] && ONLY="$ONLY clean_rest report"
     [[ " $ONLY " =~ \ (themes|news)\  ]] && ONLY="$ONLY sentiment"
 fi
 if [[ -z "$ONLY" && -f "$STATUS" && "${FORCE:-0}" != "1" ]] && grep -q '"complete": true' "$STATUS"; then
@@ -163,7 +164,7 @@ stocks_at_target = raw.execute(
 clean = sqlite3.connect("file:data/clean.db?mode=ro", uri=True)
 clean_last = clean.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
 # 退出码 2 = 部分失败（少数证券或指数没取到，停牌、新股、网络抖动等），记下来但不算失败。
-# complete：核心几步（到清洗为止）都过了、清洗库到了目标日；failed：没成功的步骤，自动更新之后只重试它们
+# complete：核心几步（行情、指数、快照、清洗）都过了、清洗库到了目标日；failed：没成功的步骤，自动更新之后只重试它们
 status = {
     "target": target, "finished_at": datetime.now(SHANGHAI).isoformat(timespec="seconds"), "weekly": weekly,
     "steps": steps, "partial": [name for name, s in steps.items() if s["exit"] == 2], "backfill_jobs": jobs, "stocks_with_bar_on_target": stocks_at_target,

@@ -46,7 +46,10 @@ PUBLISHED, PENDING, BUSY = 0, 3, 3                # 探测进程的退出码；d
 DENIED, BLOCK_HOURS = 4, 2                        # 数据源明确拒绝了这台机器（baostock 的黑名单）：探测和更新步骤都用退出码 4；隔这么多小时再问一次
 BLOCKED = "baostock 把这台服务器列进了黑名单，{} 的行情取不到；{} 以后再问一次。要联系 baostock 解除"
 TICK, PROBE_BUDGET, ALIVE = 15.0, 150.0, 200.0    # 多久醒一次；探测最多等多久；心跳超过这么多秒没更新就当进程不在了（要比探测时限长）
-CORE = ("fast", "index", "snapshot", "baostock", "clean")       # 到清洗为止：策略、模拟盘、情绪要的数据就齐了（见 scripts/daily_update.sh）
+# 行情、指数、当天的 ST 与成分、清洗：这几步过了，策略、模拟盘、情绪要的数据就齐了（见 scripts/daily_update.sh）。
+# baostock 补充那一步不在里面：它补的是快速日线没覆盖到的少数股票的逐日 ST、新退市股票和指数成分历史，都是续查，
+# 这次没做成下次接着补；2026-12-29 它被数据源拒绝时行情和清洗库都已经齐了，不该因此说"行情取不到"、把全流程重跑。
+CORE = ("fast", "index", "snapshot", "clean")
 STEP_LABELS = {"fast": "沪深日线与除权", "index": "指数日线", "snapshot": "ST 与指数成分", "baostock": "逐日 ST 与退市股", "clean": "清洗", "paper": "模拟盘记账",
                "themes": "题材成分", "news": "快讯", "sentiment": "情绪日报", "universe": "股票名单", "market": "ETF、北交所与补漏", "dividends": "分红送转",
                "delisted": "退市股财报", "corrections": "差错更正", "clean_rest": "再次清洗", "report": "质量报告", "pool": "股池复核", "factors": "因子评估"}
@@ -169,6 +172,14 @@ def labels(steps: Sequence[str]) -> str:
     return "、".join(STEP_LABELS.get(s, s) for s in steps)
 
 
+def describe(data: Path, day: str, steps: Sequence[str]) -> str:
+    """和 labels 一样，只是把被数据源拒绝的那几步标出来。"""
+
+    seen = _read(data / "logs" / "status-{}.json".format(day)).get("steps")
+    seen = seen if isinstance(seen, dict) else {}
+    return "、".join(STEP_LABELS.get(s, s) + ("（被数据源拒绝）" if isinstance(seen.get(s), dict) and seen[s].get("exit") == DENIED else "") for s in steps)
+
+
 def latest_finished(data: Path) -> Optional[str]:
     logs = data / "logs"
     for path in sorted(logs.glob("status-????-??-??.json"), reverse=True) if logs.exists() else []:
@@ -215,6 +226,7 @@ class Updater:
         return self._publish(now, config)
 
     def _check(self, now: datetime, config: Dict[str, Any]) -> None:
+        waited = self.elsewhere                                             # 上一轮在等别处启动的更新
         self.checked, self.elsewhere = now, False
         days, covered_to = load_calendar(self.data / "market.db")
         target, known = due_day(now, days, covered_to)
@@ -229,18 +241,28 @@ class Updater:
         if self.busy():
             self.elsewhere = True
             return self._say("running", "另一个更新正在运行，等它结束")
+        if waited and _read(self.data / "logs" / "status-{}.json".format(target)):
+            # 别处启动的更新（手动的，或本进程重启前启动的）刚跑完这一天：当作一次尝试，隔一阵再重试，而不是马上重来
+            self.tries["count"], self.tries["ended"] = max(1, self.tries["count"]), now.strftime(STAMP)
+            if denied(self.data, target):
+                self.blocked = now.strftime(STAMP)
         if target != now.date().isoformat() and CLOSE <= now.strftime("%H:%M") < READY and may_trade(now.date(), days, covered_to):
             return self._say("waiting", "今天的行情 {} 以后发布，到时连同 {} 一起更新".format(READY, md(target)))
         count, ended = self.tries["count"], self.tries["ended"]
         if count >= MAX_ATTEMPTS:
             if done:
-                return self._say("partial", "行情已更新到 {}；{}没成功，重试过了，要看日志 data/logs/daily-{}.log".format(md(target), labels(failed), target))
+                return self._say("partial", "行情已更新到 {}；{}没成功，重试过了，要看日志 data/logs/daily-{}.log".format(md(target), describe(self.data, target, failed), target))
             return self._say("failed", "{} 试了 {} 次都没有完成，要看日志 data/logs/daily-{}.log".format(md(target), count, target))
         if count and ended:
             again = datetime.strptime(ended, STAMP) + timedelta(hours=RETRY_HOURS[count - 1])
+            if done and self.blocked and denied(self.data, target):         # 有一步是被数据源拒绝的：至少等够再问的间隔
+                try:
+                    again = max(again, datetime.strptime(self.blocked, STAMP) + timedelta(hours=BLOCK_HOURS))
+                except ValueError:
+                    pass
             if now < again:
                 if done:
-                    return self._say("partial", "行情已更新到 {}；{}没成功，{} 以后只重试这几步".format(md(target), labels(failed), again.strftime("%m-%d %H:%M")))
+                    return self._say("partial", "行情已更新到 {}；{}没成功，{} 以后只重试这几步".format(md(target), describe(self.data, target, failed), again.strftime("%m-%d %H:%M")))
                 return self._say("waiting", "{} 的更新没有完成，{} 以后重试".format(md(target), again.strftime("%m-%d %H:%M")))
         if done:                                                            # 数据已经齐了：不用再问数据源，只把没成功的几步重跑
             self.child, self.child_day, self.child_only, self.started = self.launch(target, list(failed)), target, list(failed), now
@@ -278,9 +300,12 @@ class Updater:
             return self._say("running", "另一个更新正在运行，等它结束")
         self.tries["ended"] = now.strftime(STAMP)
         done, failed = outcome(self.data, day)
-        refused = not done and denied(self.data, day)
-        if refused:                                                          # 被数据源拒绝：不算一次尝试（重试没有用），隔一阵再问，放行了接着跑
-            self.tries["count"], self.blocked = max(0, self.tries["count"] - 1), now.strftime(STAMP)
+        refused = denied(self.data, day)
+        if refused:                                                          # 被数据源拒绝：隔一阵再问
+            self.blocked = now.strftime(STAMP)
+            if not done:                                                     # 行情没取成：不算一次尝试（重试没有用），放行了接着跑
+                self.tries["count"] = max(0, self.tries["count"] - 1)
+        refused = refused and not done                                       # 下面记的是"这次更新被拒绝拦下了"
         self.history = (self.history + [{"target": day, "started": started.strftime(STAMP), "finished": now.strftime(STAMP), "seconds": int((now - started).total_seconds()),
                                          "complete": done, "failed": failed if done else [], "only": list(self.child_only), "denied": refused}])[-10:]
         LOG.info("%s 的%s结束：%s", day, "重试" if self.child_only else "更新",

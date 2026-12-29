@@ -262,6 +262,7 @@ def test_judge_counts_the_day_done_once_the_core_steps_passed():
     assert updater.judge(status(dict(CORE_OK, paper=0, market=2))) == (True, [])                         # 退出码 2 是部分成功，算过
     assert updater.judge(status(dict(CORE_OK, paper=1, universe=1, market=2))) == (True, ["paper", "universe"])
     assert updater.judge(status(dict(CORE_OK, clean=1))) == (False, ["clean"])                           # 核心步骤没过
+    assert updater.judge(status(dict(CORE_OK, baostock=4))) == (True, ["baostock"])                      # baostock 补充是续查，不挡"更新完"
     assert updater.judge(status({"fast": 0, "index": 0})) == (False, [])                                 # 核心步骤没跑全
     assert updater.judge(status(dict(CORE_OK), clean="2026-12-22")) == (False, [])                       # 清洗库没到目标日
     assert updater.judge({"target": "2026-12-23", "complete": True}) == (True, [])                       # 没有逐步记录的按它自己说的
@@ -353,3 +354,29 @@ def test_a_run_stopped_by_a_refusal_is_not_counted_as_a_failed_attempt(desk):
     view = desk.step("2026-12-23 22:30")                                   # 放行了：这还算第一次尝试
     assert view["state"] == "running" and view["message"] == "正在更新 12-23" and len(desk.runs) == 2
     assert not updater.denied(desk.root, "2026-12-24")
+
+
+def test_a_refused_side_step_waits_for_the_source_and_is_retried_alone(desk):
+    desk.step("2026-12-23 18:00")
+    desk.finish(False, steps=dict(CORE_OK, baostock=updater.DENIED, paper=0))      # 行情和清洗都齐了，只有 baostock 补充被拒
+    view = desk.step("2026-12-23 19:00")
+    assert view["state"] == "partial" and view["message"] == "行情已更新到 12-23；逐日 ST 与退市股（被数据源拒绝）没成功，12-23 21:00 以后只重试这几步"
+    assert view["history"][-1]["complete"] and not view["history"][-1]["denied"] and view["blocked"] == "2026-12-23 19:00:00" and view["tries"]["count"] == 1
+    desk.step("2026-12-23 20:30")                                          # 平常一小时后就重试；被拒绝的要等够两小时
+    assert len(desk.runs) == 1
+    view = desk.step("2026-12-23 21:05")
+    assert view["state"] == "running" and desk.only[-1] == ["baostock"] and len(desk.probed) == 1
+    desk.finish(False, steps=dict(CORE_OK, baostock=0, paper=0))
+    assert desk.step("2026-12-23 21:10")["message"] == "行情已更新到 12-23"
+
+
+def test_a_run_started_elsewhere_counts_as_an_attempt_when_it_ends(desk):
+    desk.locked = True                                                     # 进程重启前启动的更新还在跑
+    assert desk.step("2026-12-23 18:00")["message"] == "另一个更新正在运行，等它结束"
+    (desk.root / "logs").mkdir()
+    body = {"target": "2026-12-23", "clean_last_date": "2026-12-23", "steps": {k: {"exit": v, "seconds": 1} for k, v in dict(CORE_OK, universe=1).items()}}
+    (desk.root / "logs" / "status-2026-12-23.json").write_text(json.dumps(body), encoding="utf-8")
+    desk.locked = False
+    view = desk.step("2026-12-23 19:30")                                   # 它跑完了：不马上重来，隔一小时再只补那一步
+    assert view["state"] == "partial" and "股票名单没成功，12-23 20:30 以后只重试这几步" in view["message"] and not desk.runs
+    assert desk.step("2026-12-23 20:35")["state"] == "running" and desk.only == [["universe"]]
