@@ -141,29 +141,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--remote", default="/root/quant/q_platform", help="服务器上的 q_platform 目录")
     parser.add_argument("--out", default="data/backup", help="本机存放副本的目录")
     parser.add_argument("--keep", type=int, default=14, help="保留最近几份")
+    parser.add_argument("--log", default=None, metavar="文件", help="把每次的结果追加到这个文件（计划任务里没有窗口，只能事后看这里）")
     args = parser.parse_args(argv)
+
+    def say(text: str, error: bool = False) -> None:
+        print(text, file=sys.stderr if error else sys.stdout)
+        if args.log:
+            try:
+                Path(args.log).parent.mkdir(parents=True, exist_ok=True)
+                with Path(args.log).open("a", encoding="utf-8") as f:
+                    f.write("{} {}\n".format(datetime.now().strftime("%Y-%m-%d %H:%M:%S"), text))
+            except OSError:
+                pass
+
     try:
         result = pull(lambda: fetch_over_ssh(args.ssh, args.remote), Path(args.out), args.keep)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
-        print("备份失败：{}".format(exc), file=sys.stderr)
+        say("备份失败：{}".format(exc), error=True)
         return 1
     folder: Path = result["folder"]  # type: ignore[assignment]
-    print("已备份到 {}".format(folder))
+    say("已备份到 {}".format(folder))
     for name in result["files"]:  # type: ignore[union-attr]
         tables = result["rows"].get(name)  # type: ignore[union-attr]
         detail = "，".join("{} {} 行".format(t, tables[t]) for t in GROWING.get(name, ()) if t in tables) if tables else ""
-        print("  {}  {:,} 字节{}".format(name, (folder / name).stat().st_size, "（" + detail + "）" if detail else ""))
+        say("  {}  {:,} 字节{}".format(name, (folder / name).stat().st_size, "（" + detail + "）" if detail else ""))
     if result["missing"]:
-        print("  服务器上没有：{}".format("、".join(result["missing"])))  # type: ignore[arg-type]
+        say("  服务器上没有：{}".format("、".join(result["missing"])))  # type: ignore[arg-type]
     if result["removed"]:
-        print("  清理了旧副本：{}".format("、".join(result["removed"])))  # type: ignore[arg-type]
+        say("  清理了旧副本：{}".format("、".join(result["removed"])))  # type: ignore[arg-type]
     if result["shrunk"]:
-        print("警告：这些只增不减的数据变少了，服务器上的库可能被重置过；旧副本都留着没删，先别覆盖服务器上的数据：", file=sys.stderr)
+        say("警告：这些只增不减的数据变少了，服务器上的库可能被重置过；旧副本都留着没删，先别覆盖服务器上的数据：", error=True)
         for line in result["shrunk"]:  # type: ignore[union-attr]
-            print("  " + line, file=sys.stderr)
+            say("  " + line, error=True)
         return 2
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

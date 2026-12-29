@@ -118,3 +118,13 @@ def test_command_line_reports_a_failed_connection(tmp_path, monkeypatch, capsys)
     assert seen["input"] == backup.REMOTE.encode("utf-8") and "BatchMode=yes" in seen["command"]
     assert "备份失败" in capsys.readouterr().err
     assert not backup.snapshots(tmp_path / "b")
+
+
+def test_command_line_can_keep_a_log_for_runs_nobody_watches(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(backup.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(command, 255, b"", "ssh: connect to host: 超时".encode("utf-8")))
+    log = tmp_path / "logs" / "backup.log"
+    assert backup.main(["--ssh", "box", "--out", str(tmp_path / "b"), "--log", str(log)]) == 1
+    assert backup.main(["--ssh", "box", "--out", str(tmp_path / "b"), "--log", str(log)]) == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and all("备份失败" in x and x[:2] == "20" and x[19] == " " for x in lines)        # 每次一行，带时间，追加不覆盖
+    assert "备份失败" in capsys.readouterr().err

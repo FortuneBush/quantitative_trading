@@ -5,7 +5,8 @@ scripts/live.sh start（它只启动没在跑的，并且自己排队，不会�
 
 * scripts/live.sh stop 会留下 data/live/stopped 标记，有这个标记时谁也不拉——那是人主动停的。
 * 只有由 live.sh 启动的进程才守别人（自己的进程号文件里写的就是自己）：手动另起一个界面看东西时，不会顺手把采集也拉起来。
-* 刚拉过的 5 分钟内不再拉，免得起不来的进程被反复启动。
+* 刚拉过的 5 分钟内不再拉，免得起不来的进程被反复启动。自己刚启动的头一分钟也不看：live.sh start 是一个一个启动的，
+  先起来的不该把还没轮到的当成"不在了"。
 * 三个要同时没了才会全停（比如容器重启），那时还是得手动 scripts/live.sh start。
 * 只认 /proc：没有 /proc 的系统（在 Windows 上预览、跑测试）一律当作都在，什么也不做。
 
@@ -86,7 +87,7 @@ class Guard:
                  start: Optional[Callable[[], None]] = None, pid: Optional[int] = None) -> None:
         self.root, self.me, self.folder = Path(root), me, Path(root) / "data" / "live"
         self.clock, self.is_alive, self.start, self.pid = clock, is_alive, start or (lambda: relaunch(self.root)), pid or os.getpid()
-        self.looked = self.kicked = float("-inf")
+        self.looked, self.kicked = self.clock(), float("-inf")           # 启动后过一个间隔才开始看
 
     def check(self) -> List[str]:
         """返回这次拉起了谁（名字）；没到时间、被人停了、自己不是 live.sh 启动的、或都在时是空的。"""

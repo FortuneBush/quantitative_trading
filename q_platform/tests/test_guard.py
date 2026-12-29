@@ -52,11 +52,15 @@ def test_alive_needs_the_pid_to_be_one_of_ours(desk):
 def test_guard_restarts_a_missing_sibling_once_and_notes_it(desk):
     clock, started = [1000.0], []
     g = guard.Guard(desk, "live", clock=lambda: clock[0], start=lambda: started.append(clock[0]), pid=101)
+    kill(desk, 102)
+    assert g.check() == [] and not started                                 # 刚启动的头一分钟不看：别的进程可能还没轮到启动
+    process(desk / "proc", 102, "python3 -m q_platform.web")
+    clock[0] += 61
     assert g.check() == [] and not started                                 # 都在
     kill(desk, 103)
     assert g.check() == []                                                 # 一分钟内不重复看
     clock[0] += 61
-    assert g.check() == ["auto"] and started == [1061.0]
+    assert g.check() == ["auto"] and started == [1122.0]
     note = guard.events(desk / "data" / "live")
     assert len(note) == 1 and note[0]["by"] == "采集" and note[0]["gone"] == ["自动更新"] and len(note[0]["at"]) == 19
     clock[0] += 61
@@ -105,7 +109,10 @@ def test_status_line_and_api_tell_who_is_down(desk, capsys):
     folder = desk / "data" / "live"
     assert guard.main([str(folder)]) == 0 and capsys.readouterr().out.strip() == "进程：都在"
     kill(desk, 103)
-    guard.Guard(desk, "live", clock=lambda: 100.0, start=lambda: None, pid=101).check()
+    clock = [0.0]
+    watch = guard.Guard(desk, "live", clock=lambda: clock[0], start=lambda: None, pid=101)
+    clock[0] = 100.0
+    assert watch.check() == ["auto"]
     guard.main([str(folder)])
     out = capsys.readouterr().out
     assert "进程：自动更新 没有在运行" in out and "自动更新不在了，由采集进程重新启动" in out
