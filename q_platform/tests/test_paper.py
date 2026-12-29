@@ -127,3 +127,40 @@ def test_guards(tmp_path, monkeypatch):
             acc.check_ready(data)
     with pytest.raises(acc.PaperError, match="交易日历"):
         acc.signal_days(DAYS, DAYS[-1], DAYS[-1])
+
+
+def test_fields_added_after_opening_do_not_block_an_account_unless_they_are_used():
+    import dataclasses
+    from typing import Optional, Tuple
+
+    opened = repr(SPEC).replace("scale_by_count=False, ", "").replace("exclude=None, ", "")          # 开户时策略定义里还没有这两个字段
+    assert opened != repr(SPEC) and "scale_by_count" not in opened
+    assert acc.same_spec(SPEC, opened) and acc.same_spec(SPEC, repr(SPEC))
+    assert not acc.same_spec(dataclasses.replace(SPEC, top_n=SPEC.top_n + 1), opened)                 # 开户时就有的参数变了
+    assert not acc.same_spec(dataclasses.replace(SPEC, scale_by_count=True), opened)                  # 新字段被启用了
+    assert not acc.same_spec(dataclasses.replace(SPEC, pool=dataclasses.replace(SPEC.pool, min_price=9.0)), opened)      # 嵌在里面的参数变了
+    assert not acc.same_spec(dataclasses.replace(SPEC, tags=SPEC.tags + ("x",)), opened)
+
+    @dataclasses.dataclass(frozen=True)
+    class Leg:
+        days: int = 5
+        cap: Optional[float] = None                                       # 后加的
+
+    @dataclasses.dataclass(frozen=True)
+    class Plan:
+        name: str
+        legs: Tuple[Leg, ...] = ()
+        notes: Tuple[str, ...] = dataclasses.field(default_factory=tuple)    # 后加的，默认值来自工厂
+        n: int = 0                                                           # 后加的，名字是别的字段名的结尾
+
+    def before(x):                                                           # 加这几个字段之前，同一个对象的 repr 长什么样
+        return repr(x).replace(", cap=None", "").replace(", notes=(), n=0", "")
+
+    plan = Plan("p", (Leg(5), Leg(10)))
+    stored = before(plan)
+    assert "cap" not in stored and "notes" not in stored and stored.endswith("Leg(days=10)))")
+    assert acc.same_spec(plan, stored)
+    assert not acc.same_spec(Plan("p", (Leg(5), Leg(10, cap=0.2))), stored) and not acc.same_spec(Plan("p", (Leg(5),)), stored)
+    assert not acc.same_spec(dataclasses.replace(plan, notes=("改过",)), stored) and not acc.same_spec(dataclasses.replace(plan, n=1), stored)
+    assert acc.same_spec(Plan("p", (Leg(7),)), before(Plan("p", (Leg(7),)))) and before(Plan("p", (Leg(7),))).endswith("Leg(days=7),))")      # 只有一个元素的元组
+    assert not acc.same_spec(Plan("q"), before(Plan("p"))) and acc.same_spec(Plan("p"), before(Plan("p")))

@@ -4,12 +4,15 @@
 * 成交、持仓、净值由"冻结的分数 + 实际行情"用回测的同一个引擎重放得到，口径与回测完全一致；
 * 每个信号记录生成时间：早于成交日 09:15 的是"事前"，否则是"补录"（数据更新晚了，按当时该有的信号补记）；
 * 净值和成交只追加。重放结果与已入账的历史不一致时（来源修订了行情），保留原账并报警；
-* 账户绑定策略的全部参数，参数变了拒绝续跑，只能另开账户。
+* 账户绑定策略的全部参数，参数变了拒绝续跑，只能另开账户。开户以后策略定义里新加的字段，只要这个策略没用上（还是默认值），
+  不算参数变了（见 same_spec）：2026-12-23 给策略加了"排除条件""按只数降仓"两个可选项，账户曾因此被误拦了一个星期。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -100,6 +103,36 @@ def signal_days(calendar: List[str], start: str, end: str) -> List[str]:
     return out
 
 
+def _text(value: Any, stored: str) -> str:
+    """和 repr() 一样的写法，只是省掉"stored 里没有、而且现在还是默认值"的字段。"""
+
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        parts = []
+        for f in dataclasses.fields(value):
+            if not f.repr:
+                continue
+            v = getattr(value, f.name)
+            default = f.default if f.default is not dataclasses.MISSING else f.default_factory() if f.default_factory is not dataclasses.MISSING else dataclasses.MISSING
+            known = re.search(r"(?<![A-Za-z0-9_]){}=".format(re.escape(f.name)), stored) is not None
+            if not known and default is not dataclasses.MISSING and v == default:
+                continue
+            parts.append("{}={}".format(f.name, _text(v, stored)))
+        return "{}({})".format(type(value).__qualname__, ", ".join(parts))
+    if isinstance(value, tuple) and any(dataclasses.is_dataclass(x) for x in value):
+        return "({}{})".format(", ".join(_text(x, stored) for x in value), "," if len(value) == 1 else "")
+    return repr(value)
+
+
+def same_spec(spec: Any, stored: str) -> bool:
+    """现在的策略定义和开户时存下的那一份（repr 文本）是不是同一套参数。
+
+    开户之后策略定义里新加的字段，如果这个策略没用上（值还是默认值），不算改了参数；开户时就有的字段变了值，或者新字段被启用了，都算。
+    判断"开户时有没有这个字段"看存下的文本里有没有"字段名="，认错了只会多拦，不会放过。
+    """
+
+    return _text(spec, stored) == stored
+
+
 def _code_version() -> str:
     root = Path(__file__).resolve().parents[1]
     digest = hashlib.sha1()
@@ -177,7 +210,7 @@ def _config(account: Dict[str, Any]) -> BacktestConfig:
 
 def replay(conn: sqlite3.Connection, data: PoolData, name: str) -> Replay:
     account = _account(conn, name)
-    if repr(library.get(account["strategy"])) != account["spec"]:
+    if not same_spec(library.get(account["strategy"]), account["spec"]):
         raise PaperError("策略 {} 的参数在开户后改过，账户 {} 不能续跑；请另开账户".format(account["strategy"], name))
     signals = [dict(r) for r in conn.execute("SELECT * FROM signals WHERE account = ? ORDER BY signal_date", (name,))]
     if not signals:
@@ -213,7 +246,7 @@ def update(conn: sqlite3.Connection, data: PoolData, name: str, *, now: Optional
     check_ready(data)
     moment = _now(now)
     account = _account(conn, name)
-    if repr(library.get(account["strategy"])) != account["spec"]:
+    if not same_spec(library.get(account["strategy"]), account["spec"]):
         raise PaperError("策略 {} 的参数在开户后改过，账户 {} 不能续跑；请另开账户".format(account["strategy"], name))
     added = _freeze_signals(conn, data, account, moment)
     r = replay(conn, data, name)
