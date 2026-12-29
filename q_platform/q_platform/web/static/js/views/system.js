@@ -3,7 +3,7 @@ import { pageHead } from '../parts.js';
 const span = s => s == null ? '' : s < 90 ? s + ' 秒' : s < 5400 ? Math.round(s / 60) + ' 分钟' : (s / 3600).toFixed(1) + ' 小时', size = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
 const STATE = { ok: '完成', partial: '部分完成', failed: '失败', running: '进行中' };
 // 自动更新：状态对应的圆点样式、可选的检查间隔（分钟）
-const DOT = { idle: 'ok', running: 'running', waiting: 'running', partial: 'partial', failed: 'failed', down: 'failed', off: 'off' }, PACES = [15, 30, 60, 120];
+const DOT = { idle: 'ok', running: 'running', waiting: 'running', partial: 'partial', failed: 'failed', blocked: 'failed', down: 'failed', off: 'off' }, PACES = [15, 30, 60, 120];
 const every = m => m % 60 ? m + ' 分钟' : m / 60 + ' 小时';
 const when = (s, today) => s.slice(0, 10) === today ? clock(s) : md(s) + ' ' + clock(s);
 
@@ -36,7 +36,7 @@ function automatic(a, change, hint) {
     h('div', { class: 'pace' }, h('span', { class: 'sub' }, '检查间隔'), segmented([['off', '关闭'], ...paces.map(m => [m, every(m)])], a.enabled ? a.minutes : 'off', change)), hint,
     h('p', { class: 'sub', style: { margin: '14px 0 0', maxWidth: '34em' } }, '按这个间隔去问数据源；新一个交易日的行情发布了（一般在 18:00 以后）才开始更新，一个交易日只更新一次。日线和清洗库到了就算更新完；后面的步骤没成功的，隔一阵只重试那几步。'),
     a.history.length ? [h('h3', { style: { marginTop: '30px' } }, '最近几次更新'), table([{ key: 'target', label: '交易日', fixed: true, cell: x => md(x.target) }, { key: 'finished', label: '结束', fixed: true, right: true, cell: x => md(x.finished) + ' ' + clock(x.finished) },
-      { key: 'seconds', label: '用时', fixed: true, right: true, cell: x => span(x.seconds) }, { key: 'complete', label: '', fixed: true, right: true, cell: x => [h('span', { class: 'tag ' + (x.complete && !x.failed ? 'good' : 'warn') }, !x.complete ? '没有完成' : x.failed ? '有几步没成功' : x.only ? '补上了' : '完成'),
+      { key: 'seconds', label: '用时', fixed: true, right: true, cell: x => span(x.seconds) }, { key: 'complete', label: '', fixed: true, right: true, cell: x => [h('span', { class: 'tag ' + (x.complete && !x.failed ? 'good' : 'warn') }, x.denied ? '被数据源拒绝' : !x.complete ? '没有完成' : x.failed ? '有几步没成功' : x.only ? '补上了' : '完成'),
         x.complete && x.failed ? h('div', { class: 'sub', style: { whiteSpace: 'normal' } }, x.failed) : x.only ? h('div', { class: 'sub', style: { whiteSpace: 'normal' } }, '只重试 ' + x.only) : null] }], [...a.history].reverse())] : null);
 }
 // 常驻进程互相守着（q_platform/guard.py）：谁不在了，别的进程把它拉起来，这里列出最近几次

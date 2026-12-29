@@ -11,6 +11,9 @@
   没有除权的日子沿用上一个因子。
 
 北交所、ETF 和还没有任何行情的新股不在范围内，仍由 ``backfill`` 采集。
+
+baostock 明确拒绝这台机器时（黑名单，2026-12-29 出现过一次：取到 3000 只以后全部被拒）立刻停手，退出码 4：
+剩下的不再一只一只去试，也不重新登录——那样只是对着一扇关上的门敲几千次。
 """
 
 from __future__ import annotations
@@ -154,27 +157,37 @@ def write(conn: sqlite3.Connection, symbol: str, result: Plan, factors: Sequence
 
 
 _SESSION: Any = None
+_DENIED = ""                      # 这个工作进程被数据源拒绝过：之后的请求不再发出去
 
 
-def _open_session() -> None:
-    global _SESSION
-    import baostock as bs  # type: ignore
+def _open_session(bs: Any = None) -> None:
+    global _SESSION, _DENIED
+    from .reference import Denied, _Session, route_baostock_via_proxy
 
-    from .reference import _Session, route_baostock_via_proxy
+    if bs is None:
+        import baostock as bs  # type: ignore
 
-    route_baostock_via_proxy()
-    _SESSION = _Session(bs)
-    _SESSION.login()
+        route_baostock_via_proxy()
+    _SESSION, _DENIED = _Session(bs), ""
+    try:
+        _SESSION.login()
+    except Denied as exc:
+        _DENIED = str(exc)[:120]
 
 
 def _fetch(job: Tuple[str, str, str]) -> Tuple[str, List[List[str]], str]:
-    from .reference import _bs_code
+    global _DENIED
+    from .reference import _bs_code, is_denied
 
     symbol, start, end = job
+    if _DENIED:
+        return symbol, [], _DENIED
     try:
         return symbol, _SESSION.rows("query_history_k_data_plus", _bs_code(symbol), FIELDS, start_date=start, end_date=end,
                                      frequency="d", adjustflag="3"), ""
     except Exception as exc:  # noqa: BLE001
+        if is_denied(exc):
+            _DENIED = str(exc)[:120]
         return symbol, [], str(exc)[:120]
 
 
@@ -189,10 +202,10 @@ def update(db_path: str, end: str, *, symbols: Optional[Sequence[str]] = None, w
            results: Optional[Any] = None, events: Callable[[str], List[Tuple[str, float]]] = _sina_events) -> Dict[str, Any]:
     """results：测试时直接给出 [(symbol, rows, error)]，不访问网络。"""
 
-    from .reference import _bs_code, connect, trading_days
+    from .reference import _bs_code, connect, is_denied, trading_days
 
     conn = connect(db_path)
-    summary: Dict[str, Any] = {"stocks": 0, "bars": 0, "ex_dividend": 0, "unchanged": 0, "skipped": {}}
+    summary: Dict[str, Any] = {"stocks": 0, "bars": 0, "ex_dividend": 0, "unchanged": 0, "skipped": {}, "denied": "", "left": 0}
     try:
         calendar = trading_days(conn)
         names = symbols or [r[0] for r in conn.execute(
@@ -211,6 +224,9 @@ def update(db_path: str, end: str, *, symbols: Optional[Sequence[str]] = None, w
             pool = ProcessPoolExecutor(workers, initializer=_open_session)
             results = pool.map(_fetch, jobs, chunksize=20)
         for k, (symbol, rows, error) in enumerate(results):
+            if error and is_denied(error):                                # 被拒绝了：到此为止，剩下的不再试
+                summary["denied"], summary["left"] = error, len(jobs) - k
+                break
             v = state[symbol]
             result = plan(rows, v) if not error else Plan(problem="请求失败：" + error)
             try:
@@ -228,7 +244,7 @@ def update(db_path: str, end: str, *, symbols: Optional[Sequence[str]] = None, w
             if (k + 1) % 500 == 0:
                 LOG.info("%d / %d", k + 1, len(jobs))
         if pool is not None:
-            pool.shutdown()
+            pool.shutdown(wait=True, cancel_futures=True)
     finally:
         conn.close()
     return summary
@@ -261,8 +277,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with limited_http(50):
         refresh_calendar(args.db)
         summary = update(args.db, args.end, workers=args.workers)
-    LOG.info("完成：更新 %d 只、%d 行，除权 %d 次，停牌无新行情 %d 只，跳过 %d 只", summary["stocks"], summary["bars"],
+    LOG.info("%s：更新 %d 只、%d 行，除权 %d 次，停牌无新行情 %d 只，跳过 %d 只", "中途停下" if summary["denied"] else "完成", summary["stocks"], summary["bars"],
              summary["ex_dividend"], summary["unchanged"], len(summary["skipped"]))
+    if summary["denied"]:
+        from .reference import DENIED
+
+        LOG.error("baostock 拒绝访问（%s）：已经停手，还有 %d 只没有取，也没有再试。要联系 baostock 解除", summary["denied"], summary["left"])
+        return DENIED
     if not summary["stocks"]:
         LOG.warning("没有任何股票更新：目标日的数据可能还没发布")
     return 2 if summary["skipped"] else 0

@@ -43,6 +43,8 @@ MAX_ATTEMPTS, RETRY_HOURS = 3, (1, 3)             # 第 2、3 次尝试前至少
 MINUTES = (5, 1440)
 DEFAULT = {"enabled": True, "minutes": 30}
 PUBLISHED, PENDING, BUSY = 0, 3, 3                # 探测进程的退出码；daily_update.sh 发现别处在跑时也退出 3
+DENIED, BLOCK_HOURS = 4, 2                        # 数据源明确拒绝了这台机器（baostock 的黑名单）：探测和更新步骤都用退出码 4；隔这么多小时再问一次
+BLOCKED = "baostock 把这台服务器列进了黑名单，{} 的行情取不到；{} 以后再问一次。要联系 baostock 解除"
 TICK, PROBE_BUDGET, ALIVE = 15.0, 150.0, 200.0    # 多久醒一次；探测最多等多久；心跳超过这么多秒没更新就当进程不在了（要比探测时限长）
 CORE = ("fast", "index", "snapshot", "baostock", "clean")       # 到清洗为止：策略、模拟盘、情绪要的数据就齐了（见 scripts/daily_update.sh）
 STEP_LABELS = {"fast": "沪深日线与除权", "index": "指数日线", "snapshot": "ST 与指数成分", "baostock": "逐日 ST 与退市股", "clean": "清洗", "paper": "模拟盘记账",
@@ -152,6 +154,13 @@ def outcome(data: Path, day: str) -> Tuple[bool, List[str]]:
     return judge(_read(data / "logs" / "status-{}.json".format(day)))
 
 
+def denied(data: Path, day: str) -> bool:
+    """这一天的更新里有没有哪一步是被数据源拒绝的（退出码 4）。"""
+
+    steps = _read(data / "logs" / "status-{}.json".format(day)).get("steps")
+    return isinstance(steps, dict) and any(isinstance(v, dict) and v.get("exit") == DENIED for v in steps.values())
+
+
 def finished(data: Path, day: str) -> bool:
     return outcome(data, day)[0]
 
@@ -179,6 +188,7 @@ class Updater:
         tries = old.get("tries") if isinstance(old.get("tries"), dict) else {}
         self.tries: Dict[str, Any] = {"day": tries.get("day"), "count": int(tries.get("count") or 0), "ended": tries.get("ended")}
         self.history: List[Dict[str, Any]] = [h for h in old.get("history", []) if isinstance(h, dict)][-10:] if isinstance(old.get("history"), list) else []
+        self.blocked: Optional[str] = old.get("blocked") if isinstance(old.get("blocked"), str) else None      # 数据源上次拒绝我们是什么时候
         self.child: Any = None
         self.child_day: Optional[str] = None
         self.child_only: List[str] = []
@@ -236,9 +246,21 @@ class Updater:
             self.child, self.child_day, self.child_only, self.started = self.launch(target, list(failed)), target, list(failed), now
             self.tries["count"] = count + 1
             return self._say("running", "行情已更新到 {}，正在重试没成功的几步：{}".format(md(target), labels(failed)))
+        if self.blocked:                                                    # 被拒绝过：隔一阵再问，不一直去敲
+            try:
+                again = datetime.strptime(self.blocked, STAMP) + timedelta(hours=BLOCK_HOURS)
+            except ValueError:
+                again = now
+            if now < again:
+                return self._say("blocked", BLOCKED.format(md(target), again.strftime("%m-%d %H:%M")))
         self._say("waiting", "正在问数据源有没有 {} 的行情".format(md(target)))
         self._publish(now, config)                                          # 探测可能要一两分钟，先让界面知道
         code, note = self.probe(target)
+        if code == DENIED:
+            self.blocked = now.strftime(STAMP)
+            return self._say("blocked", BLOCKED.format(md(target), (now + timedelta(hours=BLOCK_HOURS)).strftime("%m-%d %H:%M")))
+        if code in (PUBLISHED, PENDING):
+            self.blocked = None
         if code == PENDING:
             doubt = "" if known else "（交易日历只到 {}，这一天也可能休市）".format(covered_to or "空")
             return self._say("waiting", "数据源还没有发布 {} 的行情{}".format(md(target), doubt))
@@ -256,10 +278,13 @@ class Updater:
             return self._say("running", "另一个更新正在运行，等它结束")
         self.tries["ended"] = now.strftime(STAMP)
         done, failed = outcome(self.data, day)
+        refused = not done and denied(self.data, day)
+        if refused:                                                          # 被数据源拒绝：不算一次尝试（重试没有用），隔一阵再问，放行了接着跑
+            self.tries["count"], self.blocked = max(0, self.tries["count"] - 1), now.strftime(STAMP)
         self.history = (self.history + [{"target": day, "started": started.strftime(STAMP), "finished": now.strftime(STAMP), "seconds": int((now - started).total_seconds()),
-                                         "complete": done, "failed": failed if done else [], "only": list(self.child_only)}])[-10:]
+                                         "complete": done, "failed": failed if done else [], "only": list(self.child_only), "denied": refused}])[-10:]
         LOG.info("%s 的%s结束：%s", day, "重试" if self.child_only else "更新",
-                 "没有完成（退出码 {}）".format(code) if not done else "完成，{}没成功".format(labels(failed)) if failed else "完成")
+                 "被数据源拒绝，停下了" if refused else "没有完成（退出码 {}）".format(code) if not done else "完成，{}没成功".format(labels(failed)) if failed else "完成")
 
     def _say(self, state: str, message: str) -> None:
         if (state, message) != (self.view.get("state"), self.view.get("message")):
@@ -272,7 +297,8 @@ class Updater:
             beat=now.strftime(STAMP), pid=os.getpid(), enabled=config["enabled"], minutes=config["minutes"],
             checked=self.checked.strftime(STAMP) if self.checked else self.view.get("checked"),
             next=(self.checked + timedelta(minutes=config["minutes"])).strftime(STAMP) if waits else None,   # type: ignore[operator]
-            started=self.started.strftime(STAMP) if self.child is not None and self.started else None, tries=dict(self.tries), history=list(self.history))
+            started=self.started.strftime(STAMP) if self.child is not None and self.started else None, tries=dict(self.tries), history=list(self.history),
+            blocked=self.blocked)
         _write(self.data / "auto" / "status.json", self.view)
         return self.view
 
@@ -347,7 +373,7 @@ def probe_process(data: Path, day: str, budget: float = PROBE_BUDGET) -> Tuple[i
         return -1, "超过 {:.0f} 秒没有回答".format(budget)
     except OSError as exc:
         return -1, str(exc)[:120]
-    said = [x for x in (done.stdout if done.returncode in (PUBLISHED, PENDING) else done.stderr).decode("utf-8", "replace").splitlines() if x.strip()]
+    said = [x for x in (done.stdout if done.returncode in (PUBLISHED, PENDING, DENIED) else done.stderr).decode("utf-8", "replace").splitlines() if x.strip()]
     return done.returncode, (said[-1].strip() if said else "")[:160]
 
 

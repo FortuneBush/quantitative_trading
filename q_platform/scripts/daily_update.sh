@@ -68,9 +68,11 @@ now() { date -u -d '+8 hour' '+%F %T'; }   # 上海时间（服务器没有时�
 
 declare -A RESULT
 STEPS=()
+STOPPED=""                                  # 行情这一步被数据源拒绝了：后面的步骤都不做
 step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码。给了 ONLY 时不在里面的跳过
     local name="$1"; shift
     if [[ -n "$ONLY" && " $ONLY " != *" $name "* ]]; then return 0; fi
+    if [[ -n "$STOPPED" ]]; then return 0; fi
     STEPS+=("$name")
     local t0=$(date +%s)
     echo "[$(now)] ▶ $name" | tee -a "$LOG"
@@ -83,8 +85,16 @@ step() {   # step <名字> <命令…>：运行一步，记录耗时和退出码
 
 echo "== 每日更新 目标日 $TARGET（周度步骤: $WEEKLY）${ONLY:+ 只重跑: $ONLY}" | tee -a "$LOG"
 
-# 1. 沪深股票日线、复权因子、逐日 ST：baostock 快速通道（约 15 分钟）；对不上的整只留给第 5 步的新浪通道
-step fast $PY -m q_platform.data.fast_bars --db "$DB" --end "$TARGET"
+# 1. 沪深股票日线、复权因子、逐日 ST：baostock 快速通道；对不上的整只留给第 5 步的新浪通道
+# 只开一个连接（原来 3 个并发、约 15 分钟，现在大约慢三倍）：2026-12-29 这台服务器被 baostock 列进了黑名单，
+# 原因对方没有说明，并发连接是最可能的一条，所以先收敛到最保守的用法。FAST_WORKERS=3 可以改回去
+step fast $PY -m q_platform.data.fast_bars --db "$DB" --end "$TARGET" --workers "${FAST_WORKERS:-1}"
+# 退出码 4：baostock 明确拒绝了这台机器（黑名单）。这一天的行情只取到一部分，不在半天的行情上清洗、记账、算情绪；
+# 重试也没有用，到此为止，写下结果等人处理（自动更新会隔一阵再问一次数据源，放行了就接着跑）
+if [[ -n "${RESULT[fast]:-}" && "${RESULT[fast]%% *}" == 4 ]]; then
+    STOPPED=1
+    echo "[$(now)] baostock 拒绝访问，这次更新到此为止，后面的步骤都没有做" | tee -a "$LOG"
+fi
 
 # 2. 宽基指数日线、当天 ST 名单（含北交所）与中证指数成分快照
 step index $PY -m q_platform.data.index_bars --db "$DB" --end "$TARGET"
@@ -95,7 +105,7 @@ step baostock $PY -m q_platform.data.reference --db "$DB" history --end "$TARGET
 
 # 4. 清洗。到这里策略和模拟盘需要的数据就齐了
 step clean $PY -m q_platform.clean build
-[[ -z "$ONLY" ]] && touch "data/logs/core-ready-$TARGET"
+[[ -z "$ONLY" && -z "$STOPPED" ]] && touch "data/logs/core-ready-$TARGET"
 # 模拟盘：补信号、记账、写报告（没有开户时什么也不做）
 step paper $PY -m q_platform.paper update
 # 情绪与题材：题材成分快照、快讯，验证到期预测，生成日报 data/sentiment/<目标日>.md

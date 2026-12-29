@@ -41,7 +41,13 @@ def main(argv=None) -> int:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.day):
             parser.error("日期写成 2026-12-23 这样")
         logging.basicConfig(level=logging.WARNING)
-        ok, note = updater.published(data / "market.db", args.day)
+        from q_platform.data.reference import Denied
+
+        try:
+            ok, note = updater.published(data / "market.db", args.day)
+        except Denied as exc:                                               # 数据源把这台机器拒之门外：不是"还没发布"，也不是网络问题
+            print(str(exc)[:160], flush=True)
+            return updater.DENIED
         print(note, flush=True)
         return updater.PUBLISHED if ok else updater.PENDING
     if args.command == "set":
@@ -55,7 +61,7 @@ def main(argv=None) -> int:
     print("自动更新：{}，每 {} 分钟检查一次".format("开" if s["enabled"] else "关", s["minutes"]))
     print("状态：{}{}".format(s["message"], "；上次检查 {}".format(s["checked"]) if s["checked"] else "") + ("，下次 {}".format(s["next"]) if s["next"] else ""))
     for h in s["history"]:
-        result = "没有完成" if not h["complete"] else "完成，{}没成功".format(h["failed"]) if h.get("failed") else "完成"
+        result = "被数据源拒绝，停下了" if h.get("denied") else "没有完成" if not h["complete"] else "完成，{}没成功".format(h["failed"]) if h.get("failed") else "完成"
         print("  {target}  {finished} 结束，用时 {seconds} 秒，{0}{1}".format(result, "（只重试 {}）".format(h["only"]) if h.get("only") else "", **h))
     return 0
 

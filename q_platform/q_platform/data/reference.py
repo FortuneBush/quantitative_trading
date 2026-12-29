@@ -370,8 +370,23 @@ def route_baostock_via_proxy(env: Optional[Dict[str, str]] = None) -> Optional[T
     return proxy
 
 
+DENIED = 4                        # 进程退出码：数据源明确拒绝了这台机器，重试没有用，要人去处理
+
+
+class Denied(RuntimeError):
+    """数据源明确拒绝访问（baostock 把这台机器的出口地址列进了黑名单，错误 10001011）。
+
+    重试、重新登录都没有用，只会让对方更不愿意放行：遇到就立刻停手，把话带到界面上，等人去联系对方。
+    """
+
+
+def is_denied(error: Any) -> bool:
+    text = str(error)
+    return isinstance(error, Denied) or "10001011" in text or "黑名单" in text
+
+
 class _Session:
-    """baostock 会话：网络中断（连接被断开、接收错误）时重新登录并重试。"""
+    """baostock 会话：网络中断（连接被断开、接收错误）时重新登录并重试。被对方拒绝（黑名单）时不重试，抛 Denied。"""
 
     def __init__(self, bs: Any, retries: int = 4, wait: float = 5.0) -> None:
         self.bs, self.retries, self.wait = bs, retries, wait
@@ -379,7 +394,8 @@ class _Session:
     def login(self) -> None:
         result = self.bs.login()
         if getattr(result, "error_code", "0") != "0":
-            raise RuntimeError("baostock 登录失败: {}".format(getattr(result, "error_msg", "")))
+            message = "baostock 登录失败: {}".format(getattr(result, "error_msg", ""))
+            raise Denied(message) if is_denied(message) or is_denied(getattr(result, "error_code", "")) else RuntimeError(message)
 
     def rows(self, name: str, *args: Any, **kwargs: Any) -> List[List[str]]:
         import time
@@ -388,6 +404,8 @@ class _Session:
             try:
                 return _bs_rows(getattr(self.bs, name)(*args, **kwargs))
             except Exception as exc:  # noqa: BLE001
+                if is_denied(exc):
+                    raise Denied(str(exc)) from exc
                 if attempt == self.retries or _is_request_error(exc):
                     raise
                 LOG.warning("baostock %s 失败（%s），%.0f 秒后重新登录重试", name, str(exc)[:80], self.wait * (attempt + 1))
@@ -398,6 +416,8 @@ class _Session:
                     pass
                 try:
                     self.login()
+                except Denied:
+                    raise
                 except Exception as login_exc:  # noqa: BLE001
                     LOG.warning("重新登录失败: %s", str(login_exc)[:80])
         raise AssertionError("unreachable")
@@ -540,6 +560,8 @@ def _delisted_bars(conn: sqlite3.Connection, bs: Any, listing: Sequence[Tuple[st
             rows = bs.rows("query_history_k_data_plus", code, _K_FIELDS, start_date=max(start, ipo or start),
                            end_date=min(out, end), frequency="d", adjustflag="3")
             events = bs.rows("query_adjust_factor", code=code, start_date="1990-01-01", end_date=end)
+        except Denied:
+            raise
         except Exception as exc:  # noqa: BLE001
             failed.append(symbol)
             LOG.warning("%s 退市股票行情失败: %s", symbol, exc)
@@ -601,12 +623,13 @@ def history(db_path: str, *, start: str = "2010-01-01", end: Optional[str] = Non
             raise RuntimeError("需要先安装 baostock：pip install baostock") from exc
         route_baostock_via_proxy()
     conn = connect(db_path)
-    login = bs.login()
-    if getattr(login, "error_code", "0") != "0":
-        conn.close()
-        raise RuntimeError("baostock 登录失败: {}".format(getattr(login, "error_msg", "")))
-    summary: Dict[str, Any] = {"indexes": {}, "st_symbols": 0, "st_failed": []}
     raw_bs, bs = bs, _Session(bs)
+    try:
+        bs.login()
+    except Exception:
+        conn.close()
+        raise
+    summary: Dict[str, Any] = {"indexes": {}, "st_symbols": 0, "st_failed": []}
     try:
         calendar = trading_days(conn)
         if end is None:
@@ -644,6 +667,8 @@ def history(db_path: str, *, start: str = "2010-01-01", end: Optional[str] = Non
                 try:
                     rows = bs.rows("query_history_k_data_plus", _bs_code(symbol), "date,isST", start_date=since,
                                    end_date=end, frequency="d", adjustflag="3")
+                except Denied:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     summary["st_failed"].append(symbol)
                     LOG.warning("%s ST 历史失败: %s", symbol, exc)
@@ -719,8 +744,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "delisted":
         delisted(args.db)
         return 0
-    summary = history(args.db, start=args.start, end=args.end, st=not args.no_st, delisted_bars=not args.no_delisted,
-                      indexes=() if args.no_index else tuple(_BAOSTOCK_INDEXES))
+    try:
+        summary = history(args.db, start=args.start, end=args.end, st=not args.no_st, delisted_bars=not args.no_delisted,
+                          indexes=() if args.no_index else tuple(_BAOSTOCK_INDEXES))
+    except Denied as exc:
+        LOG.error("baostock 拒绝访问（%s）：已经停手，没有再试。要联系 baostock 解除", exc)
+        return DENIED
     LOG.info("完成：%s", {k: v for k, v in summary.items() if k != "st_failed"})
     return 2 if summary["st_failed"] else 0
 

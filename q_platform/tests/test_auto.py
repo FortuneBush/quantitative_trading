@@ -99,7 +99,7 @@ def test_waits_for_the_source_then_updates_once(tmp_path):
     view = desk.step("2026-12-23 22:00")
     assert view["state"] == "idle" and view["message"] == "行情已更新到 12-23" and view["started"] is None
     assert view["history"] == [{"target": "2026-12-23", "started": "2026-12-23 18:30:00", "finished": "2026-12-23 22:00:00", "seconds": 12600, "complete": True,
-                                "failed": [], "only": []}]
+                                "failed": [], "only": [], "denied": False}]
     assert desk.only == [None]                                             # 全流程
     desk.step("2026-12-24 10:00")
     assert len(desk.probed) == 2 and len(desk.runs) == 1                   # 一个交易日只更新一次
@@ -282,7 +282,7 @@ def test_core_done_with_failed_steps_retries_only_those_steps(desk):
     desk.finish(False, steps=dict(CORE_OK, paper=0, universe=1, market=2))  # 模拟盘补上了，名单还是不行
     view = desk.step("2026-12-23 21:20")
     assert view["history"][-1] == {"target": "2026-12-23", "started": "2026-12-23 21:10:00", "finished": "2026-12-23 21:20:00", "seconds": 600, "complete": True,
-                                   "failed": ["universe"], "only": ["paper", "universe"]}
+                                   "failed": ["universe"], "only": ["paper", "universe"], "denied": False}
     assert "股票名单没成功，12-24 00:20 以后只重试这几步" in view["message"]
     desk.step("2026-12-24 00:30")
     assert desk.only[-1] == ["universe"]
@@ -321,3 +321,35 @@ def test_start_update_passes_the_steps_to_the_script(tmp_path, monkeypatch):
     assert updater.start_update(script, "2026-12-23") == "process" and updater.start_update(script, "2026-12-23", ["paper", "universe"]) == "process"
     assert seen[0][0][:2] == ["bash", str(tmp_path / ".daily_update.auto.sh")] and seen[0][0][2] == "2026-12-23" and seen[0][1] is None
     assert seen[1][1]["ONLY"] == "paper universe" and (tmp_path / ".daily_update.auto.sh").exists()
+
+
+def test_a_source_that_refuses_us_is_asked_again_only_every_few_hours(desk):
+    desk.answers = [(updater.DENIED, "baostock 登录失败: 黑名单用户，请与管理员联系"), (updater.DENIED, "还是黑名单"), (updater.PUBLISHED, "抽查 20 只，20 只有")]
+    view = desk.step("2026-12-23 18:00")
+    assert view["state"] == "blocked" and view["message"] == "baostock 把这台服务器列进了黑名单，12-23 的行情取不到；12-23 20:00 以后再问一次。要联系 baostock 解除"
+    assert view["blocked"] == "2026-12-23 18:00:00" and not desk.runs
+    desk.step("2026-12-23 18:40")
+    desk.step("2026-12-23 19:50")
+    assert len(desk.probed) == 1                                           # 两小时内不再去敲
+    view = desk.step("2026-12-23 20:25")
+    assert len(desk.probed) == 2 and view["state"] == "blocked" and "12-23 22:25 以后再问一次" in view["message"]
+    desk.updater = desk.fresh()                                            # 进程重启：记得被拒绝过，不会一上来就问
+    assert desk.step("2026-12-23 21:30")["state"] == "blocked" and len(desk.probed) == 2
+    view = desk.step("2026-12-23 22:30")                                   # 放行了：照常更新，不再记着
+    assert view["state"] == "running" and len(desk.runs) == 1 and view["blocked"] is None
+
+
+def test_a_run_stopped_by_a_refusal_is_not_counted_as_a_failed_attempt(desk):
+    desk.answers = [(updater.PUBLISHED, "有"), (updater.DENIED, "黑名单"), (updater.PUBLISHED, "有")]
+    desk.step("2026-12-23 18:00")
+    desk.finish(False, steps={"fast": updater.DENIED})                     # 取到一半被拒绝，脚本后面的步骤都没做
+    view = desk.step("2026-12-23 18:10")
+    assert view["state"] == "blocked" and "12-23 20:10 以后再问一次" in view["message"] and view["tries"]["count"] == 0
+    assert view["history"][-1]["denied"] and not view["history"][-1]["complete"] and updater.denied(desk.root, "2026-12-23")
+    assert updater.summary(desk.root, at("2026-12-23 18:10"))["history"][-1]["denied"]
+    desk.step("2026-12-23 19:00")
+    assert len(desk.runs) == 1 and len(desk.probed) == 1
+    assert desk.step("2026-12-23 20:20")["state"] == "blocked" and len(desk.probed) == 2      # 再问：还是不行
+    view = desk.step("2026-12-23 22:30")                                   # 放行了：这还算第一次尝试
+    assert view["state"] == "running" and view["message"] == "正在更新 12-23" and len(desk.runs) == 2
+    assert not updater.denied(desk.root, "2026-12-24")
